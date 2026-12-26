@@ -19,7 +19,20 @@ Beim ersten Start *Automatisch suchen* antippen oder die IP-Adresse des FEMS von
 Gast-Passwort ist ab Werk `user`. Das Handy muss im selben Netz sein; unterwegs geht es per VPN
 ins Heimnetz. Zur Anlage gibt es auch eine Demo mit Beispieldaten.
 
-## Bauen
+## Installieren und Releases
+
+Jeder Merge in `main` (außer reinen Änderungen an `.md`-Dateien) testet und baut die App und legt
+sie unter *Releases* ab, siehe `.github/workflows/release.yml`:
+
+- `Energie-….apk` für Android: laden, öffnen, fertig. Updates installieren sich über die alte Version.
+- `Energie-…-unsigniert.ipa` für iPhones: Apple verlangt eine Signatur mit der eigenen Apple-ID.
+  Das geht ohne Mac mit Werkzeugen wie Sideloadly oder AltStore.
+
+Einmalig nötig ist das Repository-Secret `ANDROID_KEYSTORE_BASE64` (*Settings → Secrets and variables
+→ Actions*): der Signierschlüssel als Base64. Den Schlüssel sicher aufbewahren und nie einchecken.
+Ohne ihn lassen sich installierte Apps nicht mehr aktualisieren.
+
+## Selbst bauen
 
 Nötig ist Node 24. `npm install && npx cap sync`, danach:
 
