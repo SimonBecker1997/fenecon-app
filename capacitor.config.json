@@ -1,0 +1,6 @@
+{
+  "appId": "de.simonbecker.energie",
+  "appName": "Energie",
+  "webDir": "www",
+  "server": { "androidScheme": "http", "cleartext": true }
+}
