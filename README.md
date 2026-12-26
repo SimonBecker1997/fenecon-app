@@ -28,6 +28,10 @@ sie unter *Releases* ab, siehe `.github/workflows/release.yml`:
 - `Energie-…-unsigniert.ipa` für iPhones: Apple verlangt eine Signatur mit der eigenen Apple-ID.
   Das geht ohne Mac mit Werkzeugen wie Sideloadly oder AltStore.
 
+Die installierte App schaut bei jedem Start nach einem neueren Release und bietet es an. Unter
+Android lädt und startet sie die Installation selbst, unter iOS öffnet sie nur die Release-Seite.
+Dafür muss das Repository öffentlich sein.
+
 Einmalig nötig ist das Repository-Secret `ANDROID_KEYSTORE_BASE64` (*Settings → Secrets and variables
 → Actions*): der Signierschlüssel als Base64. Den Schlüssel sicher aufbewahren und nie einchecken.
 Ohne ihn lassen sich installierte Apps nicht mehr aktualisieren.

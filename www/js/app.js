@@ -3,6 +3,7 @@ import { DemoClient } from './demo.js';
 import { loadDay, loadPeriods, lifetimeEnergy, oldestDate, isoDate, addDays } from './data.js';
 import { sumEnergy, autarky, selfUse, fmtPower, fmtEnergy, fmtPercent } from './energy.js';
 import { localAddresses, findFems } from './scan.js';
+import { findUpdate, installUpdate } from './update.js';
 import { chart, ring } from './chart.js';
 
 // ---------- Hilfen ----------
@@ -384,7 +385,35 @@ function viewStats(content, d) {
     row(COLOR.batt, 'Batterie geladen', e.charge), row(COLOR.batt, 'Batterie entladen', e.discharge))));
 }
 
+// ---------- Update ----------
+async function offerUpdate() {
+  const update = await findUpdate();
+  if (!update) return;
+  const android = globalThis.Capacitor.getPlatform() === 'android';
+  const text = h('p', { role: 'status' }, android ? 'Jetzt herunterladen und installieren?'
+    : 'iOS erlaubt keine Installation aus der App. Die neue Datei liegt auf der Release-Seite.');
+  const go = h('button.btn', { type: 'button', onclick: async () => {
+    if (!android) { window.open(update.page, '_blank'); box.close(); return; }
+    go.disabled = true; text.textContent = 'Wird heruntergeladen …';
+    try {
+      await installUpdate(update);
+      box.close();
+    } catch (e) {
+      text.textContent = e.code === 'PERMISSION'
+        ? 'Android braucht einmalig deine Erlaubnis: „Installieren aus dieser Quelle“ einschalten, zurückkehren und erneut tippen.'
+        : 'Das Herunterladen hat nicht geklappt. Bitte später noch einmal versuchen.';
+      go.disabled = false;
+    }
+  } }, android ? 'Aktualisieren' : 'Release-Seite öffnen');
+  const box = h('dialog', { 'aria-labelledby': 'update-title' }, h('h2', { id: 'update-title' }, `Version ${update.version} ist verfügbar`), text, go,
+    h('button.btn_alt', { type: 'button', onclick: () => box.close() }, 'Später'));
+  box.addEventListener('close', () => box.remove());
+  document.body.append(box);
+  box.showModal();
+}
+
 // ---------- Start ----------
+offerUpdate();
 addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
