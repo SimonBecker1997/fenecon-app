@@ -1,0 +1,116 @@
+# Baut bei jedem Merge in main die Android- und iOS-App und legt sie als GitHub-Release ab.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION: 1.2.${{ github.run_number }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm test
+        env: { TZ: Europe/Berlin }
+
+  android:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - name: Signierschlüssel prüfen
+        # Ohne festen Schlüssel ließe sich die App auf dem Handy nicht aktualisieren.
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 fehlt (Settings → Secrets and variables → Actions). Siehe README."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - run: npm ci
+      - run: npx cap sync android
+      - name: APK bauen
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+        run: >
+          ./gradlew testDebugUnitTest assembleRelease --console=plain
+          -PappVersionName="$VERSION" -PappVersionCode="$((100 + GITHUB_RUN_NUMBER))"
+      - run: mv android/app/build/outputs/apk/release/app-release.apk "Energie-$VERSION.apk"
+      - uses: actions/upload-artifact@v7
+        with: { name: android, path: 'Energie-*.apk', if-no-files-found: error, retention-days: 7 }
+
+  ios:
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx cap sync ios
+      - name: App ohne Signatur bauen
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build -quiet
+      - name: IPA packen
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          test -f Payload/App.app/public/index.html
+          zip -qry "Energie-$VERSION-unsigniert.ipa" Payload
+      - uses: actions/upload-artifact@v7
+        with: { name: ios, path: 'Energie-*.ipa', if-no-files-found: error, retention-days: 7 }
+
+  release:
+    needs: [android, ios]
+    # Schlägt nur iOS fehl, erscheint die Android-App trotzdem.
+    if: ${{ !cancelled() && needs.android.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: dateien, merge-multiple: true }
+      - name: Release veröffentlichen
+        run: |
+          cat > notizen.md <<'EOF'
+          - **Android:** die `.apk` auf dem Handy laden und öffnen. Sie aktualisiert die vorhandene App.
+          - **iPhone:** die `.ipa` ist nicht signiert und muss vor dem Installieren mit der eigenen Apple-ID signiert werden, siehe README.
+          EOF
+          # Bei erneutem Lauf desselben Builds nur die Dateien austauschen.
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" dateien/* --clobber
+          else
+            gh release create "v$VERSION" dateien/* --target "$GITHUB_SHA" \
+              --title "Energie $VERSION" --notes-file notizen.md --generate-notes
+          fi

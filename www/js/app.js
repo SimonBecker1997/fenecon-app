@@ -1,31 +1,25 @@
-import { FemsClient, AuthError, LIVE_CHANNELS, ENERGY_CHANNELS } from './client.js';
+import { h } from './dom.js';
+import { FemsClient, AuthError, LIVE_CHANNELS, SUBSCRIBED } from './client.js';
 import { DemoClient } from './demo.js';
 import { loadDay, loadPeriods, lifetimeEnergy, oldestDate, isoDate, addDays } from './data.js';
 import { sumEnergy, autarky, selfUse, fmtPower, fmtEnergy, fmtPercent } from './energy.js';
+import { renderForecast, forecastTeaser } from './forecast-page.js';
+import { syncArchive, readArchive, fillFromArchive, archiveStart, compareYears } from './archive.js';
+import { savingsCard, compareCard } from './stats-cards.js';
+import { loadPrices, savings, fmtEuro } from './savings.js';
 import { localAddresses, findFems } from './scan.js';
+import { findUpdate, installUpdate } from './update.js';
 import { chart, ring } from './chart.js';
 
 // ---------- Hilfen ----------
 const app = document.getElementById('app');
 const NS = 'http://www.w3.org/2000/svg';
-function h(tag, attrs, ...kids) {
-  const [name, cls] = tag.split('.'); // "div.a_b" → class="a b"
-  const e = document.createElement(name);
-  if (cls) e.className = cls.replaceAll('_', ' ');
-  for (const [k, v] of Object.entries(attrs ?? {})) {
-    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else if (k === 'style') e.style.cssText = v;
-    else if (v === true) e.setAttribute(k, '');
-    else if (v !== false && v != null) e.setAttribute(k, v);
-  }
-  e.append(...kids.filter(x => x != null));
-  return e;
-}
 const ICONS = {
   live: 'M13 3 5 14h6l-1 7 8-11h-6z',
   use: 'M4 11 12 4l8 7M6 10v10h12V10M10 20v-6h4v6',
   make: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5',
   stats: 'M4 20h16M7 20v-7M12 20V5M17 20v-10',
+  forecast: 'M8 5V3M4 9H2M3.8 4.8 5 6M11.5 6 13 4.8M5 11a3.5 3.5 0 1 1 6-3.5M9 20a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.5 1.5A3.3 3.3 0 0 1 18.5 20z',
   gear: 'M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4',
   prev: 'm14 6-6 6 6 6', next: 'm10 6 6 6-6 6',
   grid: 'M8 21 11 3h2l3 18M5 8h14M6 8v2M18 8v2M9.7 12h4.6M8.8 17l5.5-5M15.2 17l-5.5-5',
@@ -55,22 +49,34 @@ const store = {
 };
 let client = null, status = 'connecting', demo = false;
 let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer, scanning = null;
-const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik' };
+let days = {}, syncing = null;
+const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik', forecast: 'Prognose' };
 const tab = () => TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'live';
 
 function attach(c, isDemo) {
   client?.stop();
   client = c; demo = isDemo; todayTotal = null;
+  days = demo ? {} : readArchive(store.get()?.host); syncing = null;
   c.onLive = () => { if (client === c && tab() === 'live') paintLive(); };
   c.onStatus = st => {
     if (client !== c) return;
     const wasOffline = status !== 'online';
     status = st;
     if (st === 'auth') { c.stop(); setup('Das FEMS hat das gespeicherte Passwort nicht angenommen.'); return; }
+    if (st === 'online' && wasOffline) collect();
     if (!document.querySelector('nav')) return;
     paintStatus();
     if (st === 'online' && wasOffline) render();
   };
+}
+
+/** Sammelt fehlende Tageswerte; läuft höchstens einmal gleichzeitig und bei Fehlern später erneut. */
+function collect() {
+  const c = client;
+  syncing ??= syncArchive(c, demo ? null : store.get()?.host)
+    .then(d => { if (c === client) days = d; })
+    .catch(() => { if (c === client) { days = demo ? {} : readArchive(store.get()?.host); syncing = null; } });
+  return syncing;
 }
 
 // ---------- Einrichtung ----------
@@ -133,7 +139,7 @@ function setup(message) {
   h('p.hint', null, 'Das lokale Gast-Passwort ist ab Werk „user“. Es reicht zum Lesen.'),
   error, go,
   h('button.btn_alt', { type: 'button', onclick: async () => {
-    const c = new DemoClient([...Object.values(LIVE_CHANNELS), ...Object.values(ENERGY_CHANNELS)]);
+    const c = new DemoClient(SUBSCRIBED);
     attach(c, true);
     await c.start();
     start();
@@ -151,6 +157,7 @@ function start() {
       h('button.icon-btn', { 'aria-label': 'Verbindung einstellen', onclick: () => setup() }, icon('gear')))),
     h('div', { id: 'status', role: 'status' }), h('main', { id: 'main' }),
     h('nav', { 'aria-label': 'Bereiche' }, h('div', null, ...Object.entries(TABS).map(([k, name]) => h('a', { href: `#${k}`, 'data-tab': k }, icon(k), name)))));
+  if (status === 'online') collect();
   render();
 }
 function paintStatus() {
@@ -167,7 +174,10 @@ function render() {
   document.getElementById('title').textContent = TABS[t];
   document.querySelectorAll('nav a').forEach(a => a.dataset.tab === t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   paintStatus();
-  t === 'live' ? renderLive() : renderHistory(t);
+  const ctx = { client, demo, online: status === 'online' };
+  if (t === 'live') renderLive(ctx);
+  else if (t === 'forecast') { renderToken++; const c = client; renderForecast(document.getElementById('main'), ctx, () => tab() === t && client === c && document.getElementById('main') !== null); }
+  else renderHistory(t);
 }
 
 // ---------- Aktuell ----------
@@ -183,7 +193,7 @@ const svgEl = (tag, attrs, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
-function renderLive() {
+function renderLive(ctx) {
   const map = svgEl('svg', { viewBox: '0 0 360 360', class: 'map', role: 'img', 'aria-labelledby': 'summary' });
   for (const n of Object.values(NODES)) map.append(svgEl('path', { d: n.path, class: 'wire' }));
   for (const [k, n] of Object.entries(NODES)) map.append(svgEl('path', { d: n.path, class: 'pulse', id: `p-${k}`, stroke: n.color, visibility: 'hidden' }));
@@ -200,7 +210,8 @@ function renderLive() {
   b.setAttribute('transform', 'rotate(-90 180 298)');
   document.getElementById('main').replaceChildren(
     h('div.card_flow', null, map, h('p.summary', { id: 'summary' })),
-    h('h2', { style: 'margin:20px 0 10px' }, 'Heute'), h('div.tiles', { id: 'tiles' }));
+    h('h2', { style: 'margin:20px 0 10px' }, 'Heute'), h('div.tiles', { id: 'tiles' }), h('div', { id: 'teaser' }));
+  forecastTeaser(ctx).then(card => { if (card && client === ctx.client) document.getElementById('teaser')?.replaceChildren(card); });
   paintStatus();
   paintTiles();
   paintLive();
@@ -218,7 +229,8 @@ function paintTiles() {
   const e = todayTotal, tile = (label, v) => h('div.card', null, h('div.tile-label', null, label), v);
   document.getElementById('tiles')?.replaceChildren(
     tile('Erzeugt', value(fmtEnergy(e?.pv), 'div.tile-value')), tile('Verbraucht', value(fmtEnergy(e?.load), 'div.tile-value')),
-    tile('Autarkie', h('div.tile-value', null, fmtPercent(autarky(e)))), tile('Eigenverbrauch', h('div.tile-value', null, fmtPercent(selfUse(e)))));
+    tile('Autarkie', h('div.tile-value', null, fmtPercent(autarky(e)))), tile('Eigenverbrauch', h('div.tile-value', null, fmtPercent(selfUse(e)))),
+    ...(e && loadPrices() ? [tile('Gespart', h('div.tile-value', null, fmtEuro(savings(e, loadPrices()).total)))] : []));
 }
 function paintLive() {
   const ch = client?.channels ?? {}, v = Object.fromEntries(Object.entries(LIVE_CHANNELS).map(([k, c]) => [k, ch[c] ?? null]));
@@ -256,7 +268,7 @@ const move = (d, p, n) => p === 'day' ? addDays(d, n) : p === 'month' ? new Date
 
 function periodBar() {
   const now = new Date(), cur = startOf(anchor, period);
-  const nextOk = move(cur, period, 1) <= now, prevOk = cur > oldestDate();
+  const nextOk = move(cur, period, 1) <= now, prevOk = cur > (period === 'day' ? oldestDate() : new Date(Math.min(oldestDate(), archiveStart(days) ?? Infinity)));
   const label = period === 'day' ? (isoDate(cur) === isoDate(now) ? 'Heute' : isoDate(cur) === isoDate(addDays(now, -1)) ? 'Gestern'
     : (cur.getFullYear() === now.getFullYear() ? F.day : F.dayYear).format(cur)) : period === 'month' ? F.month.format(cur) : String(cur.getFullYear());
   const step = n => () => { anchor = move(cur, period, n); render(); };
@@ -282,13 +294,13 @@ async function loadPeriod(c) {
     return { kind: 'day', total, points, count: points.length, ticks, label: i => F.time.format(points[i].time) };
   }
   if (period === 'month') {
-    const items = await loadPeriods(c, from, addDays(move(from, 'month', 1), -1), 'Days', now);
+    const items = fillFromArchive(await loadPeriods(c, from, addDays(move(from, 'month', 1), -1), 'Days', now), 'Days', days);
     return { kind: 'bars', items, count: items.length, total: sumEnergy(items.map(i => i.energy)),
       ticks: items.flatMap((it, i) => i === 0 || (i + 1) % 5 === 0 && i < 30 ? [{ i, text: `${it.time.getDate()}.` }] : []), label: i => F.day.format(items[i].time) };
   }
   const all = period === 'all';
   const start = all ? new Date(now.getFullYear(), now.getMonth() - 13, 1) : from;
-  const items = await loadPeriods(c, start, all ? now : new Date(from.getFullYear(), 11, 31), 'Months', now);
+  const items = fillFromArchive(await loadPeriods(c, start, all ? now : new Date(from.getFullYear(), 11, 31), 'Months', now), 'Months', days);
   return { kind: 'bars', items, count: items.length, all, total: all ? lifetimeEnergy(c.channels) : sumEnergy(items.map(i => i.energy)),
     ticks: items.flatMap((it, i) => all && i % 3 ? [] : [{ i, text: all ? F.monYear.format(it.time) : F.mon.format(it.time).slice(0, 1) }]), label: i => F.month.format(items[i].time) };
 }
@@ -371,6 +383,8 @@ function viewMake(content, d) {
 function viewStats(content, d) {
   const e = d.total, tile = (label, v) => h('div.card', null, h('div.tile-label', null, label), h('div.tile-value', null, v));
   content.append(h('div.tiles', null, tile('Autarkie', fmtPercent(autarky(e))), tile('Eigenverbrauch', fmtPercent(selfUse(e)))));
+  content.append(savingsCard(e, render));
+  if (period === 'month' || period === 'year') viewCompare(content);
   chartCard(content, `Erzeugung und Verbrauch${suffix(d)}`, d,
     [{ name: 'Erzeugung', color: COLOR.pv, key: 'pv' }, { name: 'Verbrauch', color: COLOR.home, key: 'load' }], ['line', 'group']);
   if (d.kind === 'day' && d.points.some(p => p.soc != null)) {
@@ -384,7 +398,45 @@ function viewStats(content, d) {
     row(COLOR.batt, 'Batterie geladen', e.charge), row(COLOR.batt, 'Batterie entladen', e.discharge))));
 }
 
+async function viewCompare(content) {
+  const c = client, from = startOf(anchor, period), to = addDays(move(from, period, 1), -1);
+  const slot = h('div', null, h('div.card_empty', null, 'Vorjahreswerte werden geladen …'));
+  content.append(slot);
+  await collect();
+  if (c !== client || !slot.isConnected) return;
+  const result = compareYears(days, from, to);
+  slot.replaceChildren(result || syncing ? compareCard(result) : h('div.card_empty', null, 'Die Vorjahreswerte lassen sich gerade nicht laden.'));
+}
+
+// ---------- Update ----------
+async function offerUpdate() {
+  const update = await findUpdate();
+  if (!update) return;
+  const android = globalThis.Capacitor.getPlatform() === 'android';
+  const text = h('p', { role: 'status' }, android ? 'Jetzt herunterladen und installieren?'
+    : 'iOS erlaubt keine Installation aus der App. Die neue Datei liegt auf der Release-Seite.');
+  const go = h('button.btn', { type: 'button', onclick: async () => {
+    if (!android) { window.open(update.page, '_blank'); box.close(); return; }
+    go.disabled = true; text.textContent = 'Wird heruntergeladen …';
+    try {
+      await installUpdate(update);
+      box.close();
+    } catch (e) {
+      text.textContent = e.code === 'PERMISSION'
+        ? 'Android braucht einmalig deine Erlaubnis: „Installieren aus dieser Quelle“ einschalten, zurückkehren und erneut tippen.'
+        : 'Das Herunterladen hat nicht geklappt. Bitte später noch einmal versuchen.';
+      go.disabled = false;
+    }
+  } }, android ? 'Aktualisieren' : 'Release-Seite öffnen');
+  const box = h('dialog', { 'aria-labelledby': 'update-title' }, h('h2', { id: 'update-title' }, `Version ${update.version} ist verfügbar`), text, go,
+    h('button.btn_alt', { type: 'button', onclick: () => box.close() }, 'Später'));
+  box.addEventListener('close', () => box.remove());
+  document.body.append(box);
+  box.showModal();
+}
+
 // ---------- Start ----------
+offerUpdate();
 addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
@@ -395,7 +447,7 @@ let width = innerWidth;
 addEventListener('resize', () => {
   if (innerWidth === width) return;
   width = innerWidth;
-  if (tab() !== 'live') render();
+  if (tab() !== 'live' && tab() !== 'forecast') render();
 });
 const cfg = store.get();
 if (cfg?.host) {

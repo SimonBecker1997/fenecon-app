@@ -12,5 +12,6 @@ public struct CapacitorView: UIViewControllerRepresentable {
 class AppViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(LocalNetworkPlugin())
+        bridge?.registerPluginInstance(UpdaterPlugin())
     }
 }

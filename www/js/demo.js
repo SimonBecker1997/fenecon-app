@@ -61,7 +61,7 @@ export class DemoEdge {
     const wobble = Math.round((noise(this.now().getTime() / 1000) - 0.5) * 40);
     const v = { ...r, load: r.load + wobble, grid: r.grid + wobble };
     return Object.fromEntries(channels.map(ch => [ch,
-      DemoEdge.POWER[ch] ? v[DemoEdge.POWER[ch]] : DemoEdge.ENERGY[ch] ? Math.round(r.c[DemoEdge.ENERGY[ch]]) : null]));
+      DemoEdge.POWER[ch] ? v[DemoEdge.POWER[ch]] : DemoEdge.ENERGY[ch] ? Math.round(r.c[DemoEdge.ENERGY[ch]]) : ch === '_sum/EssCapacity' ? CAP : null]));
   }
 
   #energy(from, to, channels) {
@@ -74,6 +74,17 @@ export class DemoEdge {
     }));
   }
 
+  /** Wetter passend zur simulierten Anlage, im Format von parseWeather. */
+  weather() {
+    const out = [], first = this.#index(midnight(this.now(), -35));
+    for (let i = first; i + 12 <= this.rows.length; i += 12) {
+      const pv = this.rows.slice(i, i + 12).reduce((s, r) => s + r.pv, 0) / 12;
+      const direct = pv * 0.07 * noise(i), diffuse = (pv - 9 * direct) / 11;
+      out.push({ t: this.start + i * STEP, direct, diffuse });
+    }
+    return out;
+  }
+
   handle(method, p) {
     if (method === 'subscribeChannels') return {};
     const from = parse(p.fromDate), to = midnight(parse(p.toDate), 1);
@@ -81,10 +92,14 @@ export class DemoEdge {
     const ts = [], data = Object.fromEntries(p.channels.map(c => [c, []]));
     if (method === 'queryHistoricTimeseriesData') {
       const nowI = this.#index(this.now().getTime());
-      for (let t = from.getTime(); t < to; t += STEP) {
-        const i = this.#index(t);
+      const n = p.resolution.unit === 'Hours' ? 12 : 1;
+      for (let t = from.getTime(); t < to; t += n * STEP) {
+        const i = this.#index(t), rows = i < 0 ? [] : this.rows.slice(i, Math.min(i + n, nowI));
         ts.push(new Date(t).toISOString());
-        for (const c of p.channels) data[c].push(i < 0 || i >= nowI ? null : this.rows[i]?.[DemoEdge.POWER[c]] ?? null);
+        for (const c of p.channels) {
+          const k = DemoEdge.POWER[c];
+          data[c].push(k && rows.length ? rows.reduce((s, r) => s + r[k], 0) / rows.length : null);
+        }
       }
     } else if (method === 'queryHistoricTimeseriesEnergyPerPeriod') {
       const next = d => p.resolution.unit === 'Months'
@@ -111,5 +126,6 @@ export class DemoClient {
   }
   stop() { clearInterval(this.timer); }
   wake() {}
+  weather() { return this.edge.weather(); }
   async rpc(method, params) { return this.edge.handle(method, params); }
 }

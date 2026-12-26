@@ -64,3 +64,12 @@ export async function loadPeriods(client, from, to, unit, now = new Date()) {
 }
 
 export const oldestDate = (now = new Date()) => addDays(now, -ARCHIVE_DAYS + 1);
+
+/** Stundenmittel von Ertrag und Verbrauch der letzten Tage (ohne heute) für die Prognose. */
+export async function loadHourly(client, days, now = new Date()) {
+  const pv = '_sum/ProductionActivePower', load = '_sum/ConsumptionActivePower';
+  const r = await client.rpc('queryHistoricTimeseriesData', {
+    ...range(addDays(now, -days), addDays(now, -1)), channels: [pv, load], resolution: { value: 1, unit: 'Hours' },
+  });
+  return (r.timestamps ?? []).map((ts, i) => ({ t: new Date(ts).getTime(), pv: r.data?.[pv]?.[i] ?? null, load: r.data?.[load]?.[i] ?? null }));
+}
