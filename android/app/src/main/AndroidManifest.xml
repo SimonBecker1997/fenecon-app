@@ -38,6 +38,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Ladetipp fürs Auto -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Eigene Updates von GitHub installieren -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 </manifest>

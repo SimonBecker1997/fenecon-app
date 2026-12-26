@@ -3,7 +3,7 @@ name: Release
 
 on:
   push:
-    branches: [main, claude/quirky-carson-sd8m5i]
+    branches: [main]
     paths-ignore: ['**.md']
 
 permissions:
@@ -55,7 +55,7 @@ jobs:
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
         run: >
-          ./gradlew assembleRelease --console=plain
+          ./gradlew testDebugUnitTest assembleRelease --console=plain
           -PappVersionName="$VERSION" -PappVersionCode="$((100 + GITHUB_RUN_NUMBER))"
       - run: mv android/app/build/outputs/apk/release/app-release.apk "Energie-$VERSION.apk"
       - uses: actions/upload-artifact@v7

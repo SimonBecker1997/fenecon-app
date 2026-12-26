@@ -1,7 +1,7 @@
 # Energie: schlichte App für FENECON-Anlagen (FEMS)
 
 Zeigt die Werte eines FENECON-Wechselrichters mit Speicher auf Android und iOS. Die App spricht
-im Heimnetz direkt mit dem FEMS, ohne Cloud, und liest nur; Einstellungen der Anlage ändert sie nie.
+im Heimnetz direkt mit dem FEMS, ohne Cloud (nur die Prognose holt Wetterdaten aus dem Internet), und liest nur; Einstellungen der Anlage ändert sie nie.
 
 | Seite | Inhalt |
 |---|---|
@@ -9,6 +9,7 @@ im Heimnetz direkt mit dem FEMS, ohne Cloud, und liest nur; Einstellungen der An
 | Verbrauch | Was das Haus verbraucht hat und woher es kam: Solar, Batterie, Netz |
 | Erzeugung | Wohin der Solarstrom ging, und was Solar, Batterie und Netz geliefert haben |
 | Statistik | Erzeugung und Verbrauch über die Zeit, Autarkie, Eigenverbrauch, Ladestand, Bilanz |
+| Prognose | Erwarteter Solarertrag der nächsten Tage, bestes Zeitfenster heute, Ladetipp fürs Auto |
 
 Verbrauch, Erzeugung und Statistik gibt es je Tag, Monat, Jahr und gesamt.
 
@@ -18,6 +19,18 @@ Beim ersten Start *Automatisch suchen* antippen oder die IP-Adresse des FEMS von
 (Geräteliste im Router). Die Suche prüft alle 254 Adressen im Netz des Handys (/24). Das lokale
 Gast-Passwort ist ab Werk `user`. Das Handy muss im selben Netz sein; unterwegs geht es per VPN
 ins Heimnetz. Zur Anlage gibt es auch eine Demo mit Beispieldaten.
+
+## Prognose und Ladetipp
+
+Die App lernt aus den letzten 35 Tagen, wie viel Leistung die Anlage je Tagesstunde aus der
+Sonnenstrahlung macht, und rechnet das mit der Wetterprognose von [Open-Meteo](https://open-meteo.com)
+hoch. Vom Ertrag gehen der übliche Verbrauch und die Batterieladung ab; der Rest ist der Überschuss
+fürs Auto. Open-Meteo erhält dafür nur die auf etwa 10 km gerundeten Koordinaten des eingegebenen Orts.
+Auf Wunsch schickt die Android-App den Tipp jeden Abend als Benachrichtigung, auch wenn sie zu ist.
+
+Die Rechnung gibt es zweimal: `www/js/forecast.js` für die App, `ChargeForecast.java` für die
+Benachrichtigung. Beide Tests nutzen `android/app/src/test/resources/forecast.json`; nach Änderungen
+mit `UPDATE_FIXTURE=1 npm test` neu erzeugen und `./gradlew testDebugUnitTest` ausführen.
 
 ## Installieren und Releases
 
@@ -58,3 +71,5 @@ Nötig ist Node 24. `npm install && npx cap sync`, danach:
   Zählerstände seit Inbetriebnahme.
 - Monats- und Jahreswerte des laufenden Tages hinken bis zu einer Stunde nach, weil FEMS die
   Zähler stündlich speichert.
+- Benachrichtigungen gibt es nur unter Android. Das gelernte Modell frischt sich auf, wenn die App im
+  Heimnetz geöffnet wird.

@@ -1,7 +1,9 @@
-import { FemsClient, AuthError, LIVE_CHANNELS, ENERGY_CHANNELS } from './client.js';
+import { h } from './dom.js';
+import { FemsClient, AuthError, LIVE_CHANNELS, SUBSCRIBED } from './client.js';
 import { DemoClient } from './demo.js';
 import { loadDay, loadPeriods, lifetimeEnergy, oldestDate, isoDate, addDays } from './data.js';
 import { sumEnergy, autarky, selfUse, fmtPower, fmtEnergy, fmtPercent } from './energy.js';
+import { renderForecast, forecastTeaser } from './forecast-page.js';
 import { localAddresses, findFems } from './scan.js';
 import { findUpdate, installUpdate } from './update.js';
 import { chart, ring } from './chart.js';
@@ -9,24 +11,12 @@ import { chart, ring } from './chart.js';
 // ---------- Hilfen ----------
 const app = document.getElementById('app');
 const NS = 'http://www.w3.org/2000/svg';
-function h(tag, attrs, ...kids) {
-  const [name, cls] = tag.split('.'); // "div.a_b" → class="a b"
-  const e = document.createElement(name);
-  if (cls) e.className = cls.replaceAll('_', ' ');
-  for (const [k, v] of Object.entries(attrs ?? {})) {
-    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else if (k === 'style') e.style.cssText = v;
-    else if (v === true) e.setAttribute(k, '');
-    else if (v !== false && v != null) e.setAttribute(k, v);
-  }
-  e.append(...kids.filter(x => x != null));
-  return e;
-}
 const ICONS = {
   live: 'M13 3 5 14h6l-1 7 8-11h-6z',
   use: 'M4 11 12 4l8 7M6 10v10h12V10M10 20v-6h4v6',
   make: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5',
   stats: 'M4 20h16M7 20v-7M12 20V5M17 20v-10',
+  forecast: 'M8 5V3M4 9H2M3.8 4.8 5 6M11.5 6 13 4.8M5 11a3.5 3.5 0 1 1 6-3.5M9 20a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.5 1.5A3.3 3.3 0 0 1 18.5 20z',
   gear: 'M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4',
   prev: 'm14 6-6 6 6 6', next: 'm10 6 6 6-6 6',
   grid: 'M8 21 11 3h2l3 18M5 8h14M6 8v2M18 8v2M9.7 12h4.6M8.8 17l5.5-5M15.2 17l-5.5-5',
@@ -56,7 +46,7 @@ const store = {
 };
 let client = null, status = 'connecting', demo = false;
 let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer, scanning = null;
-const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik' };
+const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik', forecast: 'Prognose' };
 const tab = () => TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'live';
 
 function attach(c, isDemo) {
@@ -134,7 +124,7 @@ function setup(message) {
   h('p.hint', null, 'Das lokale Gast-Passwort ist ab Werk „user“. Es reicht zum Lesen.'),
   error, go,
   h('button.btn_alt', { type: 'button', onclick: async () => {
-    const c = new DemoClient([...Object.values(LIVE_CHANNELS), ...Object.values(ENERGY_CHANNELS)]);
+    const c = new DemoClient(SUBSCRIBED);
     attach(c, true);
     await c.start();
     start();
@@ -168,7 +158,10 @@ function render() {
   document.getElementById('title').textContent = TABS[t];
   document.querySelectorAll('nav a').forEach(a => a.dataset.tab === t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   paintStatus();
-  t === 'live' ? renderLive() : renderHistory(t);
+  const ctx = { client, demo, online: status === 'online' };
+  if (t === 'live') renderLive(ctx);
+  else if (t === 'forecast') { renderToken++; const c = client; renderForecast(document.getElementById('main'), ctx, () => tab() === t && client === c && document.getElementById('main') !== null); }
+  else renderHistory(t);
 }
 
 // ---------- Aktuell ----------
@@ -184,7 +177,7 @@ const svgEl = (tag, attrs, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
-function renderLive() {
+function renderLive(ctx) {
   const map = svgEl('svg', { viewBox: '0 0 360 360', class: 'map', role: 'img', 'aria-labelledby': 'summary' });
   for (const n of Object.values(NODES)) map.append(svgEl('path', { d: n.path, class: 'wire' }));
   for (const [k, n] of Object.entries(NODES)) map.append(svgEl('path', { d: n.path, class: 'pulse', id: `p-${k}`, stroke: n.color, visibility: 'hidden' }));
@@ -201,7 +194,8 @@ function renderLive() {
   b.setAttribute('transform', 'rotate(-90 180 298)');
   document.getElementById('main').replaceChildren(
     h('div.card_flow', null, map, h('p.summary', { id: 'summary' })),
-    h('h2', { style: 'margin:20px 0 10px' }, 'Heute'), h('div.tiles', { id: 'tiles' }));
+    h('h2', { style: 'margin:20px 0 10px' }, 'Heute'), h('div.tiles', { id: 'tiles' }), h('div', { id: 'teaser' }));
+  forecastTeaser(ctx).then(card => { if (card && client === ctx.client) document.getElementById('teaser')?.replaceChildren(card); });
   paintStatus();
   paintTiles();
   paintLive();
@@ -424,7 +418,7 @@ let width = innerWidth;
 addEventListener('resize', () => {
   if (innerWidth === width) return;
   width = innerWidth;
-  if (tab() !== 'live') render();
+  if (tab() !== 'live' && tab() !== 'forecast') render();
 });
 const cfg = store.get();
 if (cfg?.host) {
