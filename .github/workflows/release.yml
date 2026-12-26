@@ -3,7 +3,7 @@ name: Release
 
 on:
   push:
-    branches: [main, claude/quirky-carson-sd8m5i]
+    branches: [main]
     paths-ignore: ['**.md']
 
 permissions:
