@@ -46,7 +46,8 @@ Jeder Merge in `main` (außer reinen Änderungen an `.md`-Dateien) testet und ba
 sie unter *Releases* ab, siehe `.github/workflows/release.yml`:
 
 - `Energie-….apk` für Android: laden, öffnen, fertig. Updates installieren sich über die alte Version.
-- `Energie-…-unsigniert.ipa` für iPhones: Apple verlangt eine Signatur mit der eigenen Apple-ID.
+- `Energie-…-unsigniert.ipa` für iPhones, wird nach der APK nachgereicht. Bekommt GitHub keinen Mac-Rechner,
+  fehlt sie; dann unter *Actions* beim Lauf *Re-run failed jobs* wählen. Apple verlangt eine Signatur mit der eigenen Apple-ID.
   Das geht ohne Mac mit Werkzeugen wie Sideloadly oder AltStore.
 
 Die installierte App schaut bei jedem Start nach einem neueren Release und bietet es an. Unter
