@@ -8,7 +8,7 @@ im Heimnetz direkt mit dem FEMS, ohne Cloud (nur die Prognose holt Wetterdaten a
 | Aktuell | Energiefluss live: Solar, Haus, Batterie, Netz. Dazu die Werte von heute |
 | Verbrauch | Was das Haus verbraucht hat und woher es kam: Solar, Batterie, Netz |
 | Erzeugung | Wohin der Solarstrom ging, und was Solar, Batterie und Netz geliefert haben |
-| Statistik | Erzeugung und Verbrauch über die Zeit, Autarkie, Eigenverbrauch, Ladestand, Bilanz |
+| Statistik | Erzeugung und Verbrauch über die Zeit, Autarkie, Eigenverbrauch, Ladestand, Bilanz, Ersparnis in Euro, Vergleich zum Vorjahr |
 | Prognose | Erwarteter Solarertrag der nächsten Tage, bestes Zeitfenster heute, Ladetipp fürs Auto |
 
 Verbrauch, Erzeugung und Statistik gibt es je Tag, Monat, Jahr und gesamt.
@@ -31,6 +31,14 @@ Auf Wunsch schickt die Android-App den Tipp jeden Abend als Benachrichtigung, au
 Die Rechnung gibt es zweimal: `www/js/forecast.js` für die App, `ChargeForecast.java` für die
 Benachrichtigung. Beide Tests nutzen `android/app/src/test/resources/forecast.json`; nach Änderungen
 mit `UPDATE_FIXTURE=1 npm test` neu erzeugen und `./gradlew testDebugUnitTest` ausführen.
+
+## Ersparnis und Vorjahr
+
+Strompreis und Einspeisevergütung gibst du unter *Statistik* ein; sie bleiben auf dem Handy. Ersparnis
+ist der nicht gekaufte Strom plus die Vergütung, für alle Zeiträume mit den aktuellen Preisen gerechnet.
+
+Weil das FEMS nur rund 15 Monate speichert, hebt die App die Tageswerte selbst auf und holt fehlende
+Tage bei jeder Verbindung nach. Diese Sammlung liegt nur auf dem Handy; beim Deinstallieren geht sie verloren.
 
 ## Installieren und Releases
 
@@ -67,7 +75,8 @@ Nötig ist Node 24. `npm install && npx cap sync`, danach:
 
 ## Grenzen
 
-- FEMS speichert lokal rund 15 Monate. Ältere Monate zeigt die App nicht; *Gesamt* nutzt die
+- FEMS speichert lokal rund 15 Monate. Ältere Monate zeigt die App nur, soweit sie sie
+  selbst gesammelt hat; *Gesamt* nutzt die
   Zählerstände seit Inbetriebnahme.
 - Monats- und Jahreswerte des laufenden Tages hinken bis zu einer Stunde nach, weil FEMS die
   Zähler stündlich speichert.

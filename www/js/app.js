@@ -4,6 +4,9 @@ import { DemoClient } from './demo.js';
 import { loadDay, loadPeriods, lifetimeEnergy, oldestDate, isoDate, addDays } from './data.js';
 import { sumEnergy, autarky, selfUse, fmtPower, fmtEnergy, fmtPercent } from './energy.js';
 import { renderForecast, forecastTeaser } from './forecast-page.js';
+import { syncArchive, readArchive, fillFromArchive, archiveStart, compareYears } from './archive.js';
+import { savingsCard, compareCard } from './stats-cards.js';
+import { loadPrices, savings, fmtEuro } from './savings.js';
 import { localAddresses, findFems } from './scan.js';
 import { findUpdate, installUpdate } from './update.js';
 import { chart, ring } from './chart.js';
@@ -46,22 +49,34 @@ const store = {
 };
 let client = null, status = 'connecting', demo = false;
 let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer, scanning = null;
+let days = {}, syncing = null;
 const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik', forecast: 'Prognose' };
 const tab = () => TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'live';
 
 function attach(c, isDemo) {
   client?.stop();
   client = c; demo = isDemo; todayTotal = null;
+  days = demo ? {} : readArchive(store.get()?.host); syncing = null;
   c.onLive = () => { if (client === c && tab() === 'live') paintLive(); };
   c.onStatus = st => {
     if (client !== c) return;
     const wasOffline = status !== 'online';
     status = st;
     if (st === 'auth') { c.stop(); setup('Das FEMS hat das gespeicherte Passwort nicht angenommen.'); return; }
+    if (st === 'online' && wasOffline) collect();
     if (!document.querySelector('nav')) return;
     paintStatus();
     if (st === 'online' && wasOffline) render();
   };
+}
+
+/** Sammelt fehlende Tageswerte; läuft höchstens einmal gleichzeitig und bei Fehlern später erneut. */
+function collect() {
+  const c = client;
+  syncing ??= syncArchive(c, demo ? null : store.get()?.host)
+    .then(d => { if (c === client) days = d; })
+    .catch(() => { if (c === client) { days = demo ? {} : readArchive(store.get()?.host); syncing = null; } });
+  return syncing;
 }
 
 // ---------- Einrichtung ----------
@@ -142,6 +157,7 @@ function start() {
       h('button.icon-btn', { 'aria-label': 'Verbindung einstellen', onclick: () => setup() }, icon('gear')))),
     h('div', { id: 'status', role: 'status' }), h('main', { id: 'main' }),
     h('nav', { 'aria-label': 'Bereiche' }, h('div', null, ...Object.entries(TABS).map(([k, name]) => h('a', { href: `#${k}`, 'data-tab': k }, icon(k), name)))));
+  if (status === 'online') collect();
   render();
 }
 function paintStatus() {
@@ -213,7 +229,8 @@ function paintTiles() {
   const e = todayTotal, tile = (label, v) => h('div.card', null, h('div.tile-label', null, label), v);
   document.getElementById('tiles')?.replaceChildren(
     tile('Erzeugt', value(fmtEnergy(e?.pv), 'div.tile-value')), tile('Verbraucht', value(fmtEnergy(e?.load), 'div.tile-value')),
-    tile('Autarkie', h('div.tile-value', null, fmtPercent(autarky(e)))), tile('Eigenverbrauch', h('div.tile-value', null, fmtPercent(selfUse(e)))));
+    tile('Autarkie', h('div.tile-value', null, fmtPercent(autarky(e)))), tile('Eigenverbrauch', h('div.tile-value', null, fmtPercent(selfUse(e)))),
+    ...(e && loadPrices() ? [tile('Gespart', h('div.tile-value', null, fmtEuro(savings(e, loadPrices()).total)))] : []));
 }
 function paintLive() {
   const ch = client?.channels ?? {}, v = Object.fromEntries(Object.entries(LIVE_CHANNELS).map(([k, c]) => [k, ch[c] ?? null]));
@@ -251,7 +268,7 @@ const move = (d, p, n) => p === 'day' ? addDays(d, n) : p === 'month' ? new Date
 
 function periodBar() {
   const now = new Date(), cur = startOf(anchor, period);
-  const nextOk = move(cur, period, 1) <= now, prevOk = cur > oldestDate();
+  const nextOk = move(cur, period, 1) <= now, prevOk = cur > (period === 'day' ? oldestDate() : new Date(Math.min(oldestDate(), archiveStart(days) ?? Infinity)));
   const label = period === 'day' ? (isoDate(cur) === isoDate(now) ? 'Heute' : isoDate(cur) === isoDate(addDays(now, -1)) ? 'Gestern'
     : (cur.getFullYear() === now.getFullYear() ? F.day : F.dayYear).format(cur)) : period === 'month' ? F.month.format(cur) : String(cur.getFullYear());
   const step = n => () => { anchor = move(cur, period, n); render(); };
@@ -277,13 +294,13 @@ async function loadPeriod(c) {
     return { kind: 'day', total, points, count: points.length, ticks, label: i => F.time.format(points[i].time) };
   }
   if (period === 'month') {
-    const items = await loadPeriods(c, from, addDays(move(from, 'month', 1), -1), 'Days', now);
+    const items = fillFromArchive(await loadPeriods(c, from, addDays(move(from, 'month', 1), -1), 'Days', now), 'Days', days);
     return { kind: 'bars', items, count: items.length, total: sumEnergy(items.map(i => i.energy)),
       ticks: items.flatMap((it, i) => i === 0 || (i + 1) % 5 === 0 && i < 30 ? [{ i, text: `${it.time.getDate()}.` }] : []), label: i => F.day.format(items[i].time) };
   }
   const all = period === 'all';
   const start = all ? new Date(now.getFullYear(), now.getMonth() - 13, 1) : from;
-  const items = await loadPeriods(c, start, all ? now : new Date(from.getFullYear(), 11, 31), 'Months', now);
+  const items = fillFromArchive(await loadPeriods(c, start, all ? now : new Date(from.getFullYear(), 11, 31), 'Months', now), 'Months', days);
   return { kind: 'bars', items, count: items.length, all, total: all ? lifetimeEnergy(c.channels) : sumEnergy(items.map(i => i.energy)),
     ticks: items.flatMap((it, i) => all && i % 3 ? [] : [{ i, text: all ? F.monYear.format(it.time) : F.mon.format(it.time).slice(0, 1) }]), label: i => F.month.format(items[i].time) };
 }
@@ -366,6 +383,8 @@ function viewMake(content, d) {
 function viewStats(content, d) {
   const e = d.total, tile = (label, v) => h('div.card', null, h('div.tile-label', null, label), h('div.tile-value', null, v));
   content.append(h('div.tiles', null, tile('Autarkie', fmtPercent(autarky(e))), tile('Eigenverbrauch', fmtPercent(selfUse(e)))));
+  content.append(savingsCard(e, render));
+  if (period === 'month' || period === 'year') viewCompare(content);
   chartCard(content, `Erzeugung und Verbrauch${suffix(d)}`, d,
     [{ name: 'Erzeugung', color: COLOR.pv, key: 'pv' }, { name: 'Verbrauch', color: COLOR.home, key: 'load' }], ['line', 'group']);
   if (d.kind === 'day' && d.points.some(p => p.soc != null)) {
@@ -377,6 +396,16 @@ function viewStats(content, d) {
   content.append(h('div.card', null, h('h2', null, 'Bilanz'), h('ul.list_plain', null,
     row(COLOR.pv, 'Erzeugt', e.pv), row(COLOR.home, 'Verbraucht', e.load), row(COLOR.net, 'Aus dem Netz bezogen', e.buy), row(COLOR.net, 'Ins Netz eingespeist', e.sell),
     row(COLOR.batt, 'Batterie geladen', e.charge), row(COLOR.batt, 'Batterie entladen', e.discharge))));
+}
+
+async function viewCompare(content) {
+  const c = client, from = startOf(anchor, period), to = addDays(move(from, period, 1), -1);
+  const slot = h('div', null, h('div.card_empty', null, 'Vorjahreswerte werden geladen …'));
+  content.append(slot);
+  await collect();
+  if (c !== client || !slot.isConnected) return;
+  const result = compareYears(days, from, to);
+  slot.replaceChildren(result || syncing ? compareCard(result) : h('div.card_empty', null, 'Die Vorjahreswerte lassen sich gerade nicht laden.'));
 }
 
 // ---------- Update ----------

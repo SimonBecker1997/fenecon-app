@@ -143,3 +143,8 @@ dialog p { margin: 0; color: var(--muted); }
 .teaser span { color: var(--muted); font-size: 14px; }
 .setup label.check { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .check input { width: 22px; height: 22px; accent-color: var(--home); }
+.tiles .card:nth-child(5) { grid-column: 1 / -1; }
+.list.money { margin-top: 10px; }
+.list.money li { grid-template-columns: 1fr auto; }
+.prices.setup { padding-top: 0; }
+.prices label:first-child { margin-top: 12px; }
