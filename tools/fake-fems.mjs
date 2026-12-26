@@ -2,8 +2,8 @@
 import { WebSocketServer } from 'ws';
 import { DemoEdge } from '../www/js/demo.js';
 
-export function startFakeFems(port = 8085, { password = 'user' } = {}) {
-  const edge = new DemoEdge(), wss = new WebSocketServer({ port });
+export function startFakeFems(port = 8085, { password = 'user', host } = {}) {
+  const edge = new DemoEdge(), wss = new WebSocketServer({ port, host });
   wss.on('connection', ws => {
     let user = false, timer;
     const send = o => ws.readyState === 1 && ws.send(JSON.stringify({ jsonrpc: '2.0', ...o }));
@@ -16,6 +16,7 @@ export function startFakeFems(port = 8085, { password = 'user' } = {}) {
         user = true;
         return send({ id, result: { token: 'x', user: { id: 'guest', name: 'Guest' }, edges: [] } });
       }
+      if (method === 'authenticateWithToken') return send({ id, error: { code: 1003, message: 'Authentication failed', data: [] } });
       if (!user) return fail('User is not authenticated');
       if (method !== 'edgeRpc' || params.edgeId !== '0') return fail(`Unhandled method ${method}`);
       const p = params.payload;

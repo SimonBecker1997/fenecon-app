@@ -14,7 +14,8 @@ Verbrauch, Erzeugung und Statistik gibt es je Tag, Monat, Jahr und gesamt.
 
 ## Einrichten
 
-Beim ersten Start die IP-Adresse des FEMS eingeben (Geräteliste im Router). Das lokale
+Beim ersten Start *Automatisch suchen* antippen oder die IP-Adresse des FEMS von Hand eingeben
+(Geräteliste im Router). Die Suche prüft alle 254 Adressen im Netz des Handys (/24). Das lokale
 Gast-Passwort ist ab Werk `user`. Das Handy muss im selben Netz sein; unterwegs geht es per VPN
 ins Heimnetz. Zur Anlage gibt es auch eine Demo mit Beispieldaten.
 

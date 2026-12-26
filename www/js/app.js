@@ -2,6 +2,7 @@ import { FemsClient, AuthError, LIVE_CHANNELS, ENERGY_CHANNELS } from './client.
 import { DemoClient } from './demo.js';
 import { loadDay, loadPeriods, lifetimeEnergy, oldestDate, isoDate, addDays } from './data.js';
 import { sumEnergy, autarky, selfUse, fmtPower, fmtEnergy, fmtPercent } from './energy.js';
+import { localAddresses, findFems } from './scan.js';
 import { chart, ring } from './chart.js';
 
 // ---------- Hilfen ----------
@@ -53,7 +54,7 @@ const store = {
   set: v => { try { v ? localStorage.setItem('fems', JSON.stringify(v)) : localStorage.removeItem('fems'); } catch { /* privat */ } },
 };
 let client = null, status = 'connecting', demo = false;
-let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer;
+let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer, scanning = null;
 const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik' };
 const tab = () => TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'live';
 
@@ -74,6 +75,7 @@ function attach(c, isDemo) {
 
 // ---------- Einrichtung ----------
 function setup(message) {
+  scanning?.abort();
   clearInterval(homeTimer);
   const saved = store.get() ?? {};
   // Läuft die App im Browser auf einem Server im Heimnetz, ist dessen Name keine sinnvolle Vorgabe.
@@ -81,8 +83,33 @@ function setup(message) {
   const pass = h('input', { id: 'pass', type: 'password', value: saved.password ?? 'user', autocomplete: 'off' });
   const error = h('p.error', { role: 'alert' }, message ?? '');
   const go = h('button.btn', { type: 'submit' }, 'Verbinden');
+  const found = h('p.hint', { role: 'status' }, 'Steht in der Geräteliste deines Routers, meist als „fems…“.');
+  const search = h('button.btn_alt', { type: 'button', onclick: () => scanning ? scanning.abort() : runSearch() }, 'Automatisch suchen');
+  async function runSearch() {
+    const mine = scanning = new AbortController();
+    search.textContent = 'Suche abbrechen';
+    found.textContent = 'Suche startet …';
+    let text;
+    try {
+      const ips = await localAddresses();
+      if (!ips.length) text = globalThis.Capacitor?.isNativePlatform?.()
+        ? 'Das Handy ist in keinem WLAN. Bitte mit dem Heimnetz verbinden und erneut suchen.'
+        : 'Im Browser geht die Suche nur, wenn die App über eine Adresse wie 192.168.… geöffnet ist.';
+      else {
+        const net = [...new Set(ips.map(ip => ip.replace(/\d+$/, 'x')))].join(', ');
+        const ip = await findFems(ips, { signal: mine.signal, onProgress: p => { if (!mine.signal.aborted) found.textContent = `Durchsuche ${net} … ${Math.round(p * 100)} %`; } });
+        if (ip) { host.value = ip; error.textContent = ''; }
+        text = ip ? `FEMS gefunden: ${ip}` : mine.signal.aborted ? 'Suche abgebrochen.'
+          : `Kein FEMS in ${net} gefunden.${globalThis.Capacitor?.getPlatform?.() === 'ios' ? ' Hat iOS nach dem Zugriff auf das lokale Netzwerk gefragt? Dann erlauben und erneut suchen.' : ''}`;
+      }
+    } catch { text = 'Die Suche ist fehlgeschlagen. Bitte die Adresse von Hand eingeben.'; }
+    if (scanning === mine) scanning = null;
+    search.textContent = 'Automatisch suchen';
+    found.textContent = text;
+  }
   const form = h('form', { onsubmit: async e => {
     e.preventDefault();
+    scanning?.abort();
     go.disabled = true; go.textContent = 'Verbinde …'; error.textContent = '';
     const cfg = { host: host.value.trim(), password: pass.value };
     const c = new FemsClient(cfg);
@@ -101,7 +128,7 @@ function setup(message) {
     }
   } },
   h('label', { for: 'host' }, 'IP-Adresse des FEMS'), host,
-  h('p.hint', null, 'Steht in der Geräteliste deines Routers, meist als „fems…“.'),
+  search, found,
   h('label', { for: 'pass' }, 'Passwort'), pass,
   h('p.hint', null, 'Das lokale Gast-Passwort ist ab Werk „user“. Es reicht zum Lesen.'),
   error, go,
@@ -117,6 +144,7 @@ function setup(message) {
 
 // ---------- Rahmen ----------
 function start() {
+  scanning?.abort();
   app.replaceChildren(
     h('header', null, h('h1', { id: 'title' }), h('div.head-right', null,
       demo ? h('span.demo-tag', null, 'Demo') : null,
