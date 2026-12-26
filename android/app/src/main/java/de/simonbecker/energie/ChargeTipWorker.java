@@ -1,16 +1,8 @@
 package de.simonbecker.energie;
 
-import android.Manifest;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
-import android.os.Build;
 import androidx.annotation.NonNull;
-import androidx.core.app.NotificationCompat;
 import androidx.work.Constraints;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.NetworkType;
@@ -34,7 +26,6 @@ public class ChargeTipWorker extends Worker {
 
     static final String PREFS = "chargetip";
     private static final String WORK = "chargetip";
-    private static final String CHANNEL = "chargetip";
 
     public ChargeTipWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
@@ -77,23 +68,10 @@ public class ChargeTipWorker extends Worker {
         JSONObject place = config.getJSONObject("place");
         String url = "https://api.open-meteo.com/v1/forecast?latitude=" + place.getDouble("lat") + "&longitude=" + place.getDouble("lon")
             + "&hourly=direct_radiation,diffuse_radiation&forecast_days=6&timeformat=unixtime";
-        ChargeForecast.Tip tip = ChargeForecast.tip(config.getJSONObject("model"), new JSONObject(get(url)),
+        Message tip = ChargeForecast.tip(config.getJSONObject("model"), new JSONObject(get(url)),
             config.getDouble("threshold"), Instant.now(), ZoneId.systemDefault());
         if (tip == null) throw new IOException("Keine Wetterdaten für morgen");
-        if (Build.VERSION.SDK_INT >= 33
-            && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
-
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Ladetipp fürs Auto", NotificationManager.IMPORTANCE_DEFAULT));
-        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        manager.notify(1, new NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(tip.title())
-            .setContentText(tip.text())
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(tip.text()))
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .build());
+        Notifications.CHARGE_TIP.show(context, tip);
     }
 
     private static String get(String url) throws IOException {

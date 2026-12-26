@@ -9,8 +9,9 @@ const midnight = (d, add = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDa
 const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 
 export class DemoEdge {
-  constructor(now = () => new Date()) {
+  constructor(now = () => new Date(), fault = false) {
     this.now = now;
+    this.fault = fault;
     const start = midnight(now(), -DAYS), n = Math.round((midnight(now(), 8) - start) / STEP);
     this.start = start;
     this.rows = new Array(n);
@@ -61,7 +62,14 @@ export class DemoEdge {
     const wobble = Math.round((noise(this.now().getTime() / 1000) - 0.5) * 40);
     const v = { ...r, load: r.load + wobble, grid: r.grid + wobble };
     return Object.fromEntries(channels.map(ch => [ch,
-      DemoEdge.POWER[ch] ? v[DemoEdge.POWER[ch]] : DemoEdge.ENERGY[ch] ? Math.round(r.c[DemoEdge.ENERGY[ch]]) : ch === '_sum/EssCapacity' ? CAP : null]));
+      DemoEdge.POWER[ch] ? v[DemoEdge.POWER[ch]] : DemoEdge.ENERGY[ch] ? Math.round(r.c[DemoEdge.ENERGY[ch]]) : ch === '_sum/EssCapacity' ? CAP : this.#state(ch)]));
+  }
+
+  /** Zustände: 0 in Ordnung, 2 Warnung, 3 Störung. */
+  #state(ch) {
+    if (ch === 'batteryInverter0/GridUndervoltage') return this.fault ? 1 : 0;
+    if (ch === '_sum/State' || ch === 'batteryInverter0/State') return this.fault ? 3 : 0;
+    return /\/State$/.test(ch) ? 0 : null;
   }
 
   #energy(from, to, channels) {
@@ -87,6 +95,14 @@ export class DemoEdge {
 
   handle(method, p) {
     if (method === 'subscribeChannels') return {};
+    if (method === 'getEdgeConfig') {
+      return { components: { _sum: { alias: '' }, battery0: { alias: 'Batterie', properties: { enabled: true } },
+        batteryInverter0: { alias: 'Batterie-Wechselrichter', properties: { enabled: true } }, meter9: { alias: 'Alter Zähler', properties: { enabled: false } } } };
+    }
+    if (method === 'componentJsonApi') {
+      return { channels: p.payload.params.componentId !== 'batteryInverter0' ? [] : [
+        { id: 'State', text: '', level: null }, { id: 'GridUndervoltage', text: 'Unterspannung im Netz', level: 'FAULT' }, { id: 'FanWarning', text: 'Lüfter prüfen', level: 'WARNING' }] };
+    }
     const from = parse(p.fromDate), to = midnight(parse(p.toDate), 1);
     if (method === 'queryHistoricTimeseriesEnergy') return { data: this.#energy(from.getTime(), to, p.channels) };
     const ts = [], data = Object.fromEntries(p.channels.map(c => [c, []]));
@@ -126,6 +142,7 @@ export class DemoClient {
   }
   stop() { clearInterval(this.timer); }
   wake() {}
+  async watch() {}
   weather() { return this.edge.weather(); }
   async rpc(method, params) { return this.edge.handle(method, params); }
 }

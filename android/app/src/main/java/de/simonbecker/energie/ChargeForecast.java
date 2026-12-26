@@ -19,8 +19,6 @@ import org.json.JSONObject;
  */
 final class ChargeForecast {
 
-    record Tip(String title, String text) {}
-
     private record Day(LocalDate date, double surplus, int from, int to) {}
 
     private static final String[] DAYS = { "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag" };
@@ -28,23 +26,23 @@ final class ChargeForecast {
     private ChargeForecast() {}
 
     /** Liefert null, wenn für morgen keine vollständigen Wetterdaten vorliegen. */
-    static Tip tip(JSONObject model, JSONObject weather, double thresholdKwh, Instant now, ZoneId zone) throws JSONException {
+    static Message tip(JSONObject model, JSONObject weather, double thresholdKwh, Instant now, ZoneId zone) throws JSONException {
         LocalDate tomorrow = now.atZone(zone).toLocalDate().plusDays(1);
         List<Day> days = days(model, weather, tomorrow, zone);
         if (days.isEmpty() || !days.get(0).date.equals(tomorrow)) return null;
         double threshold = thresholdKwh * 1000;
         Day next = days.get(0);
         if (next.surplus >= threshold) {
-            return new Tip("Morgen lohnt sich das Laden",
+            return new Message("Morgen lohnt sich das Laden",
                 "Etwa " + kwh(next.surplus) + " Überschuss erwartet, am besten " + next.from + "–" + next.to + " Uhr.");
         }
         for (Day day : days.subList(1, Math.min(4, days.size()))) {
             if (day.surplus >= threshold) {
-                return new Tip("Auto besser noch nicht laden", "Morgen nur etwa " + kwh(next.surplus) + " Überschuss. Besser am "
+                return new Message("Auto besser noch nicht laden", "Morgen nur etwa " + kwh(next.surplus) + " Überschuss. Besser am "
                     + DAYS[day.date.getDayOfWeek().getValue() - 1] + ": etwa " + kwh(day.surplus) + ".");
             }
         }
-        return new Tip("Warten lohnt sich nicht",
+        return new Message("Warten lohnt sich nicht",
             "Morgen etwa " + kwh(next.surplus) + " Überschuss, und auch die Tage danach reichen nicht für eine Solarladung.");
     }
 

@@ -7,6 +7,8 @@ import { renderForecast, forecastTeaser } from './forecast-page.js';
 import { syncArchive, readArchive, fillFromArchive, archiveStart, compareYears } from './archive.js';
 import { savingsCard, compareCard } from './stats-cards.js';
 import { loadPrices, savings, fmtEuro } from './savings.js';
+import { loadFaults, faultCard } from './faults.js';
+import { monitorCard, syncMonitor } from './monitor.js';
 import { localAddresses, findFems } from './scan.js';
 import { findUpdate, installUpdate } from './update.js';
 import { chart, ring } from './chart.js';
@@ -48,7 +50,7 @@ const store = {
   set: v => { try { v ? localStorage.setItem('fems', JSON.stringify(v)) : localStorage.removeItem('fems'); } catch { /* privat */ } },
 };
 let client = null, status = 'connecting', demo = false;
-let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer, scanning = null;
+let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer, scanning = null, faultShown = 0;
 let days = {}, syncing = null;
 const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik', forecast: 'Prognose' };
 const tab = () => TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'live';
@@ -124,6 +126,7 @@ function setup(message) {
       store.set(cfg);
       status = 'online';
       attach(c, false);
+      syncMonitor(cfg).catch(() => {});
       start();
     } catch (err) {
       c.stop();
@@ -145,7 +148,7 @@ function setup(message) {
     start();
   } }, 'Demo mit Beispieldaten'),
   client && status !== 'auth' ? h('button.btn_alt', { type: 'button', onclick: start }, 'Zurück') : null);
-  app.replaceChildren(h('div.setup', null, h('h1', null, 'Mit FEMS verbinden'), h('div.card', { style: 'margin-top:16px' }, form)));
+  app.replaceChildren(h('div.setup', null, h('h1', null, 'Mit FEMS verbinden'), h('div.card', { style: 'margin-top:16px' }, form), client && !demo && status !== 'auth' ? monitorCard(store.get()) : null));
 }
 
 // ---------- Rahmen ----------
@@ -208,7 +211,8 @@ function renderLive(ctx) {
   const b = map.querySelector('#n-batt');
   b.before(svgEl('circle', { cx: 180, cy: 298, r: 50, class: 'node-track' }));
   b.setAttribute('transform', 'rotate(-90 180 298)');
-  document.getElementById('main').replaceChildren(
+  faultShown = 0;
+  document.getElementById('main').replaceChildren(h('div', { id: 'fault' }),
     h('div.card_flow', null, map, h('p.summary', { id: 'summary' })),
     h('h2', { style: 'margin:20px 0 10px' }, 'Heute'), h('div.tiles', { id: 'tiles' }), h('div', { id: 'teaser' }));
   forecastTeaser(ctx).then(card => { if (card && client === ctx.client) document.getElementById('teaser')?.replaceChildren(card); });
@@ -232,9 +236,20 @@ function paintTiles() {
     tile('Autarkie', h('div.tile-value', null, fmtPercent(autarky(e)))), tile('Eigenverbrauch', h('div.tile-value', null, fmtPercent(selfUse(e)))),
     ...(e && loadPrices() ? [tile('Gespart', h('div.tile-value', null, fmtEuro(savings(e, loadPrices()).total)))] : []));
 }
+/** Meldet das FEMS eine Warnung oder Störung, steht sie über dem Energiefluss. */
+async function paintFault(level) {
+  if (level === faultShown) return;
+  faultShown = level;
+  const c = client, slot = document.getElementById('fault');
+  slot?.replaceChildren(...(level >= 2 ? [faultCard(level, null)] : []));
+  if (level < 2) return;
+  const list = await loadFaults(c).catch(() => []);
+  if (c === client && level === faultShown && slot?.isConnected) slot.replaceChildren(faultCard(level, list));
+}
 function paintLive() {
   const ch = client?.channels ?? {}, v = Object.fromEntries(Object.entries(LIVE_CHANNELS).map(([k, c]) => [k, ch[c] ?? null]));
   const ess = v.ess ?? v.essAc, idle = 15;
+  paintFault(ch['_sum/State'] ?? 0);
   const set = (k, w, cap, dir) => {
     const val = document.getElementById(`v-${k}`);
     if (!val) return;
@@ -383,7 +398,7 @@ function viewMake(content, d) {
 function viewStats(content, d) {
   const e = d.total, tile = (label, v) => h('div.card', null, h('div.tile-label', null, label), h('div.tile-value', null, v));
   content.append(h('div.tiles', null, tile('Autarkie', fmtPercent(autarky(e))), tile('Eigenverbrauch', fmtPercent(selfUse(e)))));
-  content.append(savingsCard(e, render));
+  content.append(savingsCard(e, () => { syncMonitor(store.get()).catch(() => {}); render(); }));
   if (period === 'month' || period === 'year') viewCompare(content);
   chartCard(content, `Erzeugung und Verbrauch${suffix(d)}`, d,
     [{ name: 'Erzeugung', color: COLOR.pv, key: 'pv' }, { name: 'Verbrauch', color: COLOR.home, key: 'load' }], ['line', 'group']);
@@ -452,6 +467,7 @@ addEventListener('resize', () => {
 const cfg = store.get();
 if (cfg?.host) {
   attach(new FemsClient(cfg), false);
+  syncMonitor(cfg).catch(() => {});
   start();
   client.start().catch(() => {});
 } else setup();

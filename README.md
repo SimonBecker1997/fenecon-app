@@ -40,6 +40,14 @@ ist der nicht gekaufte Strom plus die Vergütung, für alle Zeiträume mit den a
 Weil das FEMS nur rund 15 Monate speichert, hebt die App die Tageswerte selbst auf und holt fehlende
 Tage bei jeder Verbindung nach. Diese Sammlung liegt nur auf dem Handy; beim Deinstallieren geht sie verloren.
 
+## Meldungen (Android)
+
+Hinter dem Regler-Symbol oben rechts lassen sich drei Meldungen einschalten: Störung oder Warnung der
+Anlage, Wochen- und Monatsbericht, ungewöhnlich hoher Verbrauch nachts. Dafür fragt die App im WLAN etwa
+alle 30 Minuten das FEMS ab, auch wenn sie zu ist. Ungewöhnlich heißt: Der Grundverbrauch der letzten
+Nacht lag mindestens 50 % und 100 W über dem Üblichen der zwei Wochen davor. Das Passwort schickt die App
+erst, wenn sich die Gegenstelle als FEMS zu erkennen gibt. Eine Störung steht auch auf der Seite *Aktuell*.
+
 ## Installieren und Releases
 
 Jeder Merge in `main` (außer reinen Änderungen an `.md`-Dateien) testet und baut die App und legt
@@ -72,6 +80,8 @@ Nötig ist Node 24. `npm install && npx cap sync`, danach:
 ## Entwickeln
 
 - `npm run fake-fems` startet ein nachgebildetes FEMS auf Port 8085, `npm test` die Tests.
+- Die Android-Tests des Hintergrunddienstes brauchen `node tools/fake-fems.mjs 18099 stoerung` und
+  `FEMS_TEST_PORT=18099`; ohne die Variable entfällt der Verbindungstest.
 - Die Oberfläche liegt ohne Build-Schritt in `www/`. Nach Änderungen `npx cap sync` ausführen.
 
 ## Grenzen

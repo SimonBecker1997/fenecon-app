@@ -1,9 +1,9 @@
-// FEMS-Nachbildung für Tests ohne Anlage. Start: node tools/fake-fems.mjs [port]
+// FEMS-Nachbildung für Tests ohne Anlage. Start: node tools/fake-fems.mjs [port] [stoerung]
 import { WebSocketServer } from 'ws';
 import { DemoEdge } from '../www/js/demo.js';
 
-export function startFakeFems(port = 8085, { password = 'user', host } = {}) {
-  const edge = new DemoEdge(), wss = new WebSocketServer({ port, host });
+export function startFakeFems(port = 8085, { password = 'user', host, fault = false } = {}) {
+  const edge = new DemoEdge(undefined, fault), wss = new WebSocketServer({ port, host });
   wss.on('connection', ws => {
     let user = false, timer;
     const send = o => ws.readyState === 1 && ws.send(JSON.stringify({ jsonrpc: '2.0', ...o }));
@@ -36,6 +36,6 @@ export function startFakeFems(port = 8085, { password = 'user', host } = {}) {
 }
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.argv[2] ?? 8085);
-  await startFakeFems(port).ready;
+  await startFakeFems(port, { fault: process.argv[3] === 'stoerung' }).ready;
   console.log(`FEMS-Nachbildung auf ws://localhost:${port}, Passwort "user"`);
 }

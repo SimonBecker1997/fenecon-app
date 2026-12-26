@@ -46,10 +46,13 @@ jobs:
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - run: npm ci
       - run: npx cap sync android
+      - name: FEMS-Nachbildung mit Störung für die Tests starten
+        run: node tools/fake-fems.mjs 18099 stoerung &
       - name: APK bauen
         working-directory: android
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+          FEMS_TEST_PORT: 18099
         run: >
           ./gradlew testDebugUnitTest assembleRelease --console=plain
           -PappVersionName="$VERSION" -PappVersionCode="$((100 + GITHUB_RUN_NUMBER))"

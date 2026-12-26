@@ -24,7 +24,7 @@ export const ENERGY_CHANNELS = {
   gridToLoad: '_sum/GridToConsumptionEnergy',
   essToLoad: '_sum/EssToConsumptionEnergy',
 };
-export const SUBSCRIBED = [...Object.values(LIVE_CHANNELS), ...Object.values(ENERGY_CHANNELS), '_sum/EssCapacity'];
+export const SUBSCRIBED = [...Object.values(LIVE_CHANNELS), ...Object.values(ENERGY_CHANNELS), '_sum/EssCapacity', '_sum/State'];
 
 const uuid = () => 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g,
   () => (Math.random() * 16 | 0).toString(16));
@@ -46,6 +46,7 @@ export class FemsClient {
     this.WS = WebSocketImpl;
     this.pending = new Map();
     this.channels = {};
+    this.extra = [];
     this.onLive = () => {};
     this.onStatus = () => {};
     this.count = 0;
@@ -130,7 +131,7 @@ export class FemsClient {
       } catch (e) {
         throw e.rpc ? new AuthError('Passwort wurde nicht akzeptiert') : e;
       }
-      await this.rpc('subscribeChannels', { count: ++this.count, channels: SUBSCRIBED });
+      await this.rpc('subscribeChannels', { count: ++this.count, channels: [...SUBSCRIBED, ...this.extra] });
       // Hängende Verbindungen (z. B. nach WLAN-Wechsel) melden kein close.
       clearInterval(this.watchdog);
       this.watchdog = setInterval(() => {
@@ -191,6 +192,12 @@ export class FemsClient {
       this.pending.set(id, { resolve, reject, timer });
       this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
     });
+  }
+
+  /** Abonniert vorübergehend weitere Kanäle zusätzlich zu den festen. */
+  async watch(extra) {
+    this.extra = extra;
+    await this.rpc('subscribeChannels', { count: ++this.count, channels: [...SUBSCRIBED, ...extra] });
   }
 
   /** Aufruf an das Gerät; lokal heißt es immer "0". */
