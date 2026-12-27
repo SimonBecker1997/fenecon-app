@@ -1,7 +1,8 @@
 # Energie: schlichte App für FENECON-Anlagen (FEMS)
 
 Zeigt die Werte eines FENECON-Wechselrichters mit Speicher auf Android und iOS. Die App spricht
-im Heimnetz direkt mit dem FEMS, ohne Cloud (nur die Prognose holt Wetterdaten aus dem Internet), und liest nur; Einstellungen der Anlage ändert sie nie.
+im Heimnetz direkt mit dem FEMS, ohne Cloud (nur die Prognose holt Wetterdaten aus dem Internet),
+oder unterwegs über das FENECON-Portal. Sie liest nur; Einstellungen der Anlage ändert sie nie.
 
 | Seite | Inhalt |
 |---|---|
@@ -15,10 +16,29 @@ Verbrauch, Erzeugung und Statistik gibt es je Tag, Monat, Jahr und gesamt.
 
 ## Einrichten
 
-Beim ersten Start *Automatisch suchen* antippen oder die IP-Adresse des FEMS von Hand eingeben
+Auf der Anmeldeseite wählst du *Heimnetz* oder *Online*. Beide Zugänge bleiben gespeichert; das
+Nutzersymbol oben rechts zeigt, wie du angemeldet bist, und dort wechselst du oder meldest dich ab.
+
+**Heimnetz:** *Automatisch suchen* antippen oder die IP-Adresse des FEMS von Hand eingeben
 (Geräteliste im Router). Die Suche prüft alle 254 Adressen im Netz des Handys (/24). Das lokale
-Gast-Passwort ist ab Werk `user`. Das Handy muss im selben Netz sein; unterwegs geht es per VPN
-ins Heimnetz. Zur Anlage gibt es auch eine Demo mit Beispieldaten.
+Gast-Passwort ist ab Werk `user`. Das Handy muss im selben Netz sein.
+
+**Online:** mit E-Mail und Passwort von [portal.fenecon.de](https://portal.fenecon.de) anmelden. Die App
+speichert nur das Sitzungstoken, nicht das Passwort; *Abmelden* macht es auch im Portal ungültig.
+
+Ohne Anlage gibt es eine Demo mit Beispieldaten.
+
+### Was online anders ist
+
+| | Heimnetz | Online |
+|---|---|---|
+| Historie | rund 15 Monate, Älteres nur aus der eigenen Sammlung | seit Inbetriebnahme |
+| Vorjahresvergleich | aus der eigenen Sammlung | wird bei Bedarf geladen |
+| Tempo | sofort | je nach Auslastung des Portals sofort oder einige Sekunden, selten gar keine Antwort |
+| Anlage offline | keine Verbindung | letzte gemeldete Werte, mit Hinweis |
+
+Die Schnittstelle des Portals ist nicht öffentlich dokumentiert. Ändert FENECON sie, kann der
+Online-Zugang ausfallen; das Heimnetz ist davon nicht betroffen.
 
 ## Prognose und Ladetipp
 
@@ -70,15 +90,16 @@ Nötig ist Node 24. `npm install && npx cap sync`, danach:
 
 ## Entwickeln
 
-- `npm run fake-fems` startet ein nachgebildetes FEMS auf Port 8085, `npm test` die Tests.
+- `npm run fake-fems` startet ein nachgebildetes FEMS auf Port 8085 (mit `-- --portal` ein
+  nachgebildetes Portal auf Port 8086), `npm test` die Tests.
 - Die Oberfläche liegt ohne Build-Schritt in `www/`. Nach Änderungen `npx cap sync` ausführen.
 
 ## Grenzen
 
-- FEMS speichert lokal rund 15 Monate. Ältere Monate zeigt die App nur, soweit sie sie
+- Im Heimnetz speichert das FEMS rund 15 Monate. Ältere Monate zeigt die App nur, soweit sie sie
   selbst gesammelt hat; *Gesamt* nutzt die
   Zählerstände seit Inbetriebnahme.
 - Monats- und Jahreswerte des laufenden Tages hinken bis zu einer Stunde nach, weil FEMS die
   Zähler stündlich speichert.
-- Benachrichtigungen gibt es nur unter Android. Das gelernte Modell frischt sich auf, wenn die App im
-  Heimnetz geöffnet wird.
+- Benachrichtigungen gibt es nur unter Android. Das gelernte Modell frischt sich auf, wenn die App mit
+  bestehender Verbindung geöffnet wird.

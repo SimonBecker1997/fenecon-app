@@ -26,7 +26,7 @@ function samePlant(a, b) {
  */
 export async function syncArchive(client, key, now = new Date()) {
   const days = { ...readArchive(key) }, isNew = !Object.keys(days).length;
-  const end = addDays(now, -1), first = addDays(oldestDate(now), 1);
+  const end = addDays(now, -1), first = addDays(oldestDate(client, now), 1);
   const last = Object.keys(days).sort().at(-1);
   // Die letzten zwei Tage erneut holen: Zähler speichert das FEMS nur stündlich.
   let from = last ? addDays(parse(last), -1) : first;
@@ -47,6 +47,28 @@ export async function syncArchive(client, key, now = new Date()) {
       for (const [d, v] of Object.entries(old)) days[d] ??= v;
       delete all[other];
       writeAll({ ...all, [key]: days });
+    }
+  }
+  return days;
+}
+
+const CHUNK_DAYS = 90;
+/**
+ * Online braucht es keine Sammlung, denn das Portal kennt die ganze Historie. Für den Vorjahresvergleich
+ * holt die App deshalb nur die Tage des Zeitraums und des Vorjahres, die sie noch nicht hat.
+ */
+export async function loadYears(client, key, from, to, now = new Date()) {
+  const days = { ...readArchive(key) }, yesterday = addDays(now, -1), end = to < yesterday ? to : yesterday;
+  // Fehlende Werte der letzten Woche kann eine Anlage nach einer Störung noch nachliefern.
+  const recent = isoDate(addDays(now, -7)), missing = d => { const k = isoDate(d); return !(k in days) || (!days[k] && k >= recent); };
+  for (const back of [0, 1]) {
+    const shift = d => new Date(d.getFullYear() - back, d.getMonth(), d.getDate()), last = shift(end);
+    for (let a = shift(from); a <= last; a = addDays(a, CHUNK_DAYS)) {
+      const need = [];
+      for (let i = 0, d = a; i < CHUNK_DAYS && d <= last; d = addDays(a, ++i)) if (missing(d)) need.push(d);
+      if (!need.length || need.at(-1) < oldestDate(client, now)) continue;
+      for (const { time, energy } of await loadPeriods(client, need[0], need.at(-1), 'Days', now)) days[isoDate(time)] = pack(energy);
+      if (key) writeAll({ ...readAll(), [key]: days });
     }
   }
   return days;
