@@ -30,9 +30,22 @@ async function weatherFor(place) {
   }
 }
 
+const RETRY = 10 * 60000;
+// Je Verbindung, damit nach einem Wechsel der Anlage nicht das Modell der vorigen herauskommt.
+const learning = new WeakMap(), failedAt = new WeakMap();
+/** Lernt die Anlage aus ihren Stundenwerten; höchstens einmal gleichzeitig, denn übers Portal kann es dauern. */
+function learn(client, weather, key, plant) {
+  if (!learning.has(client)) learning.set(client, (async () => {
+    const model = buildModel(await loadHourly(client, HISTORY_DAYS), weather, client.channels['_sum/EssCapacity']);
+    if (model) { write('model', { key, plant, at: Date.now(), model }); await syncNative().catch(() => {}); }
+    return model;
+  })().catch(e => { failedAt.set(client, Date.now()); throw e; }).finally(() => learning.delete(client)));
+  return learning.get(client);
+}
+
 /**
- * Liefert { model, hours, days } oder { missing: 'place' | 'model' }. Das Modell wird im
- * Heimnetz einmal am Tag neu gelernt; unterwegs genügt das zuletzt gespeicherte.
+ * Liefert { model, hours, days } oder { missing: 'place' | 'model' }. Das Modell wird bei
+ * bestehender Verbindung einmal am Tag neu gelernt; sonst genügt das zuletzt gespeicherte.
  */
 export async function loadForecast({ client, demo, online }) {
   const now = Date.now(), { place } = settings();
@@ -43,13 +56,19 @@ export async function loadForecast({ client, demo, online }) {
   } else {
     if (!place) return { missing: 'place' };
     weather = await weatherFor(place);
+    // Im Heimnetz hat die Anlage keinen Namen. Ein dort gelerntes Modell gilt deshalb auch online, nur zwei
+    // verschiedene Anlagen eines Portal-Kontos dürfen sich keins teilen.
+    const plant = client.edge?.id ?? null;
     const key = `${place.lat},${place.lon}`, saved = read('model');
-    model = saved?.key === key ? saved.model : null;
+    model = saved?.key === key && (!saved.plant || !plant || saved.plant === plant) ? saved.model : null;
     if (online && (!model || now - saved.at > 20 * HOUR)) {
-      try {
-        const fresh = buildModel(await loadHourly(client, HISTORY_DAYS), weather, client.channels['_sum/EssCapacity']);
-        if (fresh) { model = fresh; write('model', { key, at: now, model }); await syncNative().catch(() => {}); }
-      } catch (e) { if (!model) throw e; }
+      if (!client.portal) {
+        try { model = await learn(client, weather, key, plant) ?? model; } catch (e) { if (!model) throw e; }
+      } else if (now - (failedAt.get(client) ?? 0) > RETRY) {
+        // Mit einem brauchbaren Modell nicht auf das Portal warten; das neue zählt ab dem nächsten Öffnen.
+        const fresh = learn(client, weather, key, plant);
+        if (model) fresh.catch(() => {}); else model = await fresh;
+      } else if (!model) throw new Error('Portal antwortet nicht');
     }
   }
   if (!model) return { missing: 'model' };
@@ -82,7 +101,7 @@ export async function renderForecast(main, ctx, isCurrent) {
   else if (f.missing === 'model') {
     box.append(h('div.card_empty', null, ctx.online
       ? 'Noch zu wenig Daten: Die App braucht mindestens fünf Tage mit Solarertrag, um deine Anlage kennenzulernen.'
-      : 'Die App lernt deine Anlage beim ersten Mal im Heimnetz kennen. Bitte einmal mit dem FEMS verbinden.'));
+      : 'Die App lernt deine Anlage kennen, sobald eine Verbindung besteht.'));
   } else if (!f.missing) results(box, f, s);
   box.append(...forms(s, ctx, redraw, f?.missing === 'place'));
 }

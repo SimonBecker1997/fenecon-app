@@ -4,7 +4,9 @@ import { DemoClient } from './demo.js';
 import { loadDay, loadPeriods, lifetimeEnergy, oldestDate, isoDate, addDays } from './data.js';
 import { sumEnergy, autarky, selfUse, fmtPower, fmtEnergy, fmtPercent } from './energy.js';
 import { renderForecast, forecastTeaser } from './forecast-page.js';
-import { syncArchive, readArchive, fillFromArchive, archiveStart, compareYears } from './archive.js';
+import { syncArchive, readArchive, loadYears, fillFromArchive, archiveStart, compareYears } from './archive.js';
+import { loadAccounts, saveAccount, activate, removeAccount, isReady } from './accounts.js';
+import { accountDialog, edgeList, KINDS } from './account-dialog.js';
 import { savingsCard, compareCard } from './stats-cards.js';
 import { loadPrices, savings, fmtEuro } from './savings.js';
 import { localAddresses, findFems } from './scan.js';
@@ -20,7 +22,7 @@ const ICONS = {
   make: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5',
   stats: 'M4 20h16M7 20v-7M12 20V5M17 20v-10',
   forecast: 'M8 5V3M4 9H2M3.8 4.8 5 6M11.5 6 13 4.8M5 11a3.5 3.5 0 1 1 6-3.5M9 20a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.5 1.5A3.3 3.3 0 0 1 18.5 20z',
-  gear: 'M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4',
+  user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4.5 20.5c.8-3.6 3.8-5.5 7.5-5.5s6.7 1.9 7.5 5.5',
   prev: 'm14 6-6 6 6 6', next: 'm10 6 6 6-6 6',
   grid: 'M8 21 11 3h2l3 18M5 8h14M6 8v2M18 8v2M9.7 12h4.6M8.8 17l5.5-5M15.2 17l-5.5-5',
   batt: 'M7 6h10v15H7zM10 3h4v3h-4zM10 17h4M10 13.5h4',
@@ -43,26 +45,32 @@ const F = {
 const COLOR = { pv: 'var(--pv)', home: 'var(--home)', batt: 'var(--batt)', net: 'var(--net)' };
 
 // ---------- Zustand ----------
-const store = {
-  get: () => { try { return JSON.parse(localStorage.getItem('fems')) ?? null; } catch { return null; } },
-  set: v => { try { v ? localStorage.setItem('fems', JSON.stringify(v)) : localStorage.removeItem('fems'); } catch { /* privat */ } },
-};
 let client = null, status = 'connecting', demo = false;
 let period = 'day', anchor = new Date(), renderToken = 0, todayTotal = null, homeTimer, scanning = null;
-let days = {}, syncing = null;
+let days = {}, syncing = null, cache = new Map();
 const TABS = { live: 'Aktuell', use: 'Verbrauch', make: 'Erzeugung', stats: 'Statistik', forecast: 'Prognose' };
 const tab = () => TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'live';
+
+/** Schlüssel für die gesammelten Tageswerte; in der Demo wird nichts gespeichert. */
+const plantKey = () => demo ? null : client.portal ? client.edge?.id : loadAccounts().local?.host;
 
 function attach(c, isDemo) {
   client?.stop();
   client = c; demo = isDemo; todayTotal = null;
-  days = demo ? {} : readArchive(store.get()?.host); syncing = null;
+  days = readArchive(plantKey()); syncing = null; cache = new Map();
   c.onLive = () => { if (client === c && tab() === 'live') paintLive(); };
   c.onStatus = st => {
     if (client !== c) return;
     const wasOffline = status !== 'online';
     status = st;
-    if (st === 'auth') { c.stop(); setup('Das FEMS hat das gespeicherte Passwort nicht angenommen.'); return; }
+    if (st === 'auth') {
+      c.stop();
+      if (!c.portal) { setup('local', 'Das FEMS hat das gespeicherte Passwort nicht angenommen.'); return; }
+      saveAccount('online', { ...loadAccounts().online, token: null });
+      setup('online', 'Deine Anmeldung ist abgelaufen. Bitte melde dich neu an.');
+      return;
+    }
+    if (st === 'online' && c.portal && c.edge) rememberOnline(c);
     if (st === 'online' && wasOffline) collect();
     if (!document.querySelector('nav')) return;
     paintStatus();
@@ -70,20 +78,134 @@ function attach(c, isDemo) {
   };
 }
 
-/** Sammelt fehlende Tageswerte; läuft höchstens einmal gleichzeitig und bei Fehlern später erneut. */
+/** Merkt sich Sitzung und Anlage, aber nie das Passwort. */
+const rememberOnline = c => saveAccount('online', { username: c.username ?? loadAccounts().online?.username, name: c.user?.name, token: c.token, edge: c.edge });
+
+/** Öffnet einen gespeicherten Zugang. */
+function open(kind) {
+  const account = activate(kind)[kind];
+  status = 'connecting';
+  attach(new FemsClient({ ...account, portal: kind === 'online' }), false);
+  start();
+  client.start().catch(() => {});
+}
+
+function logout() {
+  const c = client, kind = demo ? null : c.portal ? 'online' : 'local';
+  client = null; status = 'offline';
+  if (kind === 'online') c.logout(); else c.stop();
+  if (kind) { removeAccount(kind); setup(kind); return; }
+  const saved = loadAccounts();
+  if (isReady(saved, saved.active)) open(saved.active); else setup();
+}
+
+/**
+ * Sammelt fehlende Tageswerte; läuft höchstens einmal gleichzeitig und bei Fehlern später erneut.
+ * Nur im Heimnetz, denn online reicht die Historie ohnehin bis zur Inbetriebnahme zurück.
+ */
 function collect() {
   const c = client;
-  syncing ??= syncArchive(c, demo ? null : store.get()?.host)
+  if (c.portal) return Promise.resolve();
+  syncing ??= syncArchive(c, plantKey())
     .then(d => { if (c === client) days = d; })
-    .catch(() => { if (c === client) { days = demo ? {} : readArchive(store.get()?.host); syncing = null; } });
+    .catch(() => { if (c === client) { days = readArchive(plantKey()); syncing = null; } });
   return syncing;
 }
 
+/** Das Portal braucht oft Sekunden für eine Antwort. Beim Wechsel zwischen den Seiten lädt die App deshalb nicht alles neu. */
+function cached(c, key, maxAge, load) {
+  if (!c.portal) return load();
+  const hit = cache.get(key), store = cache;
+  if (hit && Date.now() - hit.at < maxAge) return hit.data;
+  const data = load();
+  store.set(key, { at: Date.now(), data });
+  data.catch(() => store.delete(key));
+  return data;
+}
+
 // ---------- Einrichtung ----------
-function setup(message) {
+function setup(kind, message) {
   scanning?.abort();
   clearInterval(homeTimer);
-  const saved = store.get() ?? {};
+  const saved = loadAccounts();
+  kind ??= saved.active ?? (saved.online && !saved.local ? 'online' : 'local');
+  const form = (kind === 'online' ? onlineForm : localForm)(saved, message);
+  form.append(h('button.btn_alt', { type: 'button', onclick: async () => {
+    const c = new DemoClient(SUBSCRIBED);
+    attach(c, true);
+    await c.start();
+    start();
+  } }, 'Demo mit Beispieldaten'));
+  if (client && status !== 'auth') form.append(h('button.btn_alt', { type: 'button', onclick: start }, 'Zurück'));
+  app.replaceChildren(h('div.setup', null, h('h1', null, 'Anmelden'),
+    h('div.seg', { role: 'group', 'aria-label': 'Verbindungsart', style: 'margin:16px 0 12px' }, ...Object.entries(KINDS).map(([k, name]) =>
+      h('button', { type: 'button', 'aria-pressed': String(k === kind), onclick: () => { if (k !== kind) setup(k); } }, name))),
+    h('div.card', null, form)));
+}
+
+function onlineForm(saved, message) {
+  const account = saved.online ?? {};
+  const mail = h('input', { id: 'mail', inputmode: 'email', value: account.username ?? '', autocomplete: 'username', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', required: true });
+  const pass = h('input', { id: 'pass', type: 'password', autocomplete: 'current-password', required: true });
+  const error = h('p.error', { role: 'alert' }, message ?? '');
+  const go = h('button.btn', { type: 'submit' }, 'Anmelden');
+  const idle = () => { go.disabled = false; go.textContent = 'Anmelden'; };
+  const form = h('form', { onsubmit: async e => {
+    e.preventDefault();
+    go.disabled = true; go.textContent = 'Melde an …'; error.textContent = '';
+    const c = new FemsClient({ portal: true, username: mail.value, password: pass.value });
+    // Wer die Seite inzwischen verlassen hat, soll nicht nachträglich angemeldet werden.
+    const left = () => !form.isConnected && (c.logout(), true);
+    const finish = () => { status = 'online'; attach(c, false); rememberOnline(c); start(); };
+    try {
+      await c.start();
+      const before = c.username === account.username && c.edges.find(x => x.id === account.edge?.id);
+      if (!c.edge && before) await c.selectEdge(before);
+      if (left()) return;
+      if (c.edge) { finish(); return; }
+      if (!c.edges.length) { c.logout(); error.textContent = 'Zu diesem Konto gehört keine Anlage.'; idle(); return; }
+      chooseEdge(c, c.edges, async edge => { await c.selectEdge(edge); finish(); });
+    } catch (err) {
+      c.stop();
+      error.textContent = err instanceof AuthError ? 'E-Mail oder Passwort stimmt nicht.' : 'Das FENECON-Portal antwortet nicht. Hat das Handy Internet?';
+      idle();
+    }
+  } },
+  h('label', { for: 'mail' }, 'E-Mail'), mail,
+  h('label', { for: 'pass' }, 'Passwort'), pass,
+  h('p.hint', null, 'Dieselben Zugangsdaten wie auf portal.fenecon.de. Die App speichert nur die Anmeldung, nicht dein Passwort.'),
+  error, go);
+  if (isReady(saved, 'online') && !client?.portal) form.prepend(h('button.btn_first', { type: 'button', onclick: () => open('online') }, `Weiter als ${account.name || account.username}`));
+  return form;
+}
+
+/** Zeigt die Anlagen des Kontos; `use` erhält die gewählte. */
+function chooseEdge(c, edges, use, back) {
+  const error = h('p.error', { role: 'alert' });
+  const list = edgeList(edges, async edge => {
+    list.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    try { await use(edge); } catch {
+      error.textContent = 'Die Anlage lässt sich gerade nicht öffnen. Bitte noch einmal versuchen.';
+      list.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    }
+  });
+  app.replaceChildren(h('div.setup', null, h('h1', null, 'Anlage wählen'), h('div.card', { style: 'margin-top:16px' },
+    h('p.hint', { style: 'margin-top:0' }, 'Zu deinem Konto gehören mehrere Anlagen.'), list, error,
+    h('button.btn', { type: 'button', onclick: back ?? (() => { c.logout(); setup('online'); }) }, back ? 'Zurück' : 'Abbrechen'))));
+}
+async function switchEdge() {
+  const c = client, box = h('div.card_empty', null, 'Anlagen werden geladen …');
+  clearInterval(homeTimer);
+  document.getElementById('main').replaceChildren(box);
+  try {
+    const edges = await c.listEdges();
+    if (c !== client || !box.isConnected) return;
+    chooseEdge(c, edges, edge => { saveAccount('online', { ...loadAccounts().online, edge }); open('online'); }, start);
+  } catch { box.textContent = 'Die Anlagen lassen sich gerade nicht laden.'; }
+}
+
+function localForm(accounts, message) {
+  const saved = accounts.local ?? {};
   // Läuft die App im Browser auf einem Server im Heimnetz, ist dessen Name keine sinnvolle Vorgabe.
   const host = h('input', { id: 'host', value: saved.host ?? '', placeholder: 'z. B. 192.168.178.50', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off', spellcheck: 'false', required: true });
   const pass = h('input', { id: 'pass', type: 'password', value: saved.password ?? 'user', autocomplete: 'off' });
@@ -121,7 +243,8 @@ function setup(message) {
     const c = new FemsClient(cfg);
     try {
       await c.start();
-      store.set(cfg);
+      if (!form.isConnected) { c.stop(); return; }
+      saveAccount('local', cfg);
       status = 'online';
       attach(c, false);
       start();
@@ -137,15 +260,8 @@ function setup(message) {
   search, found,
   h('label', { for: 'pass' }, 'Passwort'), pass,
   h('p.hint', null, 'Das lokale Gast-Passwort ist ab Werk „user“. Es reicht zum Lesen.'),
-  error, go,
-  h('button.btn_alt', { type: 'button', onclick: async () => {
-    const c = new DemoClient(SUBSCRIBED);
-    attach(c, true);
-    await c.start();
-    start();
-  } }, 'Demo mit Beispieldaten'),
-  client && status !== 'auth' ? h('button.btn_alt', { type: 'button', onclick: start }, 'Zurück') : null);
-  app.replaceChildren(h('div.setup', null, h('h1', null, 'Mit FEMS verbinden'), h('div.card', { style: 'margin-top:16px' }, form)));
+  error, go);
+  return form;
 }
 
 // ---------- Rahmen ----------
@@ -153,8 +269,9 @@ function start() {
   scanning?.abort();
   app.replaceChildren(
     h('header', null, h('h1', { id: 'title' }), h('div.head-right', null,
-      demo ? h('span.demo-tag', null, 'Demo') : null,
-      h('button.icon-btn', { 'aria-label': 'Verbindung einstellen', onclick: () => setup() }, icon('gear')))),
+      demo || client.portal ? h('span.tag', null, demo ? 'Demo' : KINDS.online) : null,
+      h('button.icon-btn', { type: 'button', 'aria-label': 'Anmeldung', 'aria-haspopup': 'dialog', onclick: () => accountDialog({ client, demo,
+        on: { open, setup, logout, chooseEdge: switchEdge } }) }, icon('user')))),
     h('div', { id: 'status', role: 'status' }), h('main', { id: 'main' }),
     h('nav', { 'aria-label': 'Bereiche' }, h('div', null, ...Object.entries(TABS).map(([k, name]) => h('a', { href: `#${k}`, 'data-tab': k }, icon(k), name)))));
   if (status === 'online') collect();
@@ -163,9 +280,12 @@ function start() {
 function paintStatus() {
   const box = document.getElementById('status');
   if (!box) return;
-  box.replaceChildren(...(status === 'online' ? [] : [h('div.card_notice', null,
-    status === 'connecting' ? 'Verbinde mit dem FEMS …' : 'Keine Verbindung zum FEMS. Neuer Versuch läuft automatisch.')]));
-  document.querySelector('.flow')?.classList.toggle('stale', status !== 'online');
+  const target = client.portal ? 'FENECON-Portal' : 'FEMS', silent = client.portal && !client.edgeOnline;
+  const text = status === 'connecting' ? `Verbinde mit dem ${target} …`
+    : status !== 'online' ? `Keine Verbindung zum ${target}. Neuer Versuch läuft automatisch.`
+    : silent ? 'Deine Anlage ist gerade nicht mit dem Portal verbunden. Du siehst die zuletzt gemeldeten Werte.' : null;
+  if (box.textContent !== (text ?? '')) box.replaceChildren(...(text ? [h('div.card_notice', null, text)] : []));
+  document.querySelector('.flow')?.classList.toggle('stale', status !== 'online' || silent);
 }
 function render() {
   if (!document.getElementById('main')) return;
@@ -210,7 +330,7 @@ function renderLive(ctx) {
   b.setAttribute('transform', 'rotate(-90 180 298)');
   document.getElementById('main').replaceChildren(
     h('div.card_flow', null, map, h('p.summary', { id: 'summary' })),
-    h('h2', { style: 'margin:20px 0 10px' }, 'Heute'), h('div.tiles', { id: 'tiles' }), h('div', { id: 'teaser' }));
+    h('h2', { style: 'margin:20px 0 10px' }, 'Heute'), h('div.tiles', { id: 'tiles' }), h('div', { id: 'today-note', role: 'status' }), h('div', { id: 'teaser' }));
   forecastTeaser(ctx).then(card => { if (card && client === ctx.client) document.getElementById('teaser')?.replaceChildren(card); });
   paintStatus();
   paintTiles();
@@ -221,9 +341,13 @@ function renderLive(ctx) {
 async function refreshToday() {
   const c = client;
   try {
-    const d = await loadDay(c, new Date());
-    if (c === client) { todayTotal = d.total; paintTiles(); }
-  } catch { /* der Verbindungsstatus wird bereits angezeigt */ }
+    const d = await cached(c, 'today', 60000, () => loadDay(c, new Date()));
+    if (c === client) { todayTotal = d.total; paintTiles(); document.getElementById('today-note')?.replaceChildren(); }
+  } catch {
+    // Ohne Verbindung steht das schon oben. Das Portal kann aber auch Live-Werte schicken und die Historie schuldig bleiben.
+    if (c === client && status === 'online') document.getElementById('today-note')?.replaceChildren(h('p.hint', { style: 'margin:0 0 12px' },
+      `${c.portal ? 'Das FENECON-Portal' : 'Das FEMS'} hat die Werte von heute nicht geliefert. Die App versucht es in ein paar Minuten erneut.`));
+  }
 }
 function paintTiles() {
   const e = todayTotal, tile = (label, v) => h('div.card', null, h('div.tile-label', null, label), v);
@@ -268,7 +392,7 @@ const move = (d, p, n) => p === 'day' ? addDays(d, n) : p === 'month' ? new Date
 
 function periodBar() {
   const now = new Date(), cur = startOf(anchor, period);
-  const nextOk = move(cur, period, 1) <= now, prevOk = cur > (period === 'day' ? oldestDate() : new Date(Math.min(oldestDate(), archiveStart(days) ?? Infinity)));
+  const nextOk = move(cur, period, 1) <= now, prevOk = cur > (period === 'day' ? oldestDate(client) : new Date(Math.min(oldestDate(client), archiveStart(days) ?? Infinity)));
   const label = period === 'day' ? (isoDate(cur) === isoDate(now) ? 'Heute' : isoDate(cur) === isoDate(addDays(now, -1)) ? 'Gestern'
     : (cur.getFullYear() === now.getFullYear() ? F.day : F.dayYear).format(cur)) : period === 'month' ? F.month.format(cur) : String(cur.getFullYear());
   const step = n => () => { anchor = move(cur, period, n); render(); };
@@ -277,12 +401,14 @@ function periodBar() {
       h('button', { type: 'button', 'aria-pressed': String(k === period), onclick: () => { period = k; if (anchor > now) anchor = now; render(); } }, n))),
     period === 'all' ? h('div.stepper', null, h('span', { style: 'margin:auto;font-weight:600' }, 'Seit Inbetriebnahme')) : h('div.stepper', null,
       h('button', { type: 'button', 'aria-label': 'Zurück', disabled: !prevOk, onclick: step(-1) }, icon('prev')),
-      h('div.when', { 'aria-live': 'polite' }, label, period === 'day' ? h('input', { type: 'date', 'aria-label': 'Datum wählen', value: isoDate(cur), max: isoDate(now), min: isoDate(oldestDate()),
+      h('div.when', { 'aria-live': 'polite' }, label, period === 'day' ? h('input', { type: 'date', 'aria-label': 'Datum wählen', value: isoDate(cur), max: isoDate(now), min: isoDate(oldestDate(client)),
         onclick: e => { try { e.target.showPicker(); } catch { /* öffnet von selbst */ } },
         onchange: e => { if (e.target.value) { const [y, m, d] = e.target.value.split('-').map(Number); anchor = new Date(y, m - 1, d); render(); } } }) : null),
       h('button', { type: 'button', 'aria-label': 'Weiter', disabled: !nextOk, onclick: step(1) }, icon('next'))),
   ];
 }
+
+const loadCurrent = c => cached(c, `${period} ${isoDate(startOf(anchor, period))}`, 5 * 60000, () => loadPeriod(c));
 
 /** Liefert { total, count, label, ticks, get } unabhängig vom gewählten Zeitraum. */
 async function loadPeriod(c) {
@@ -308,16 +434,20 @@ async function loadPeriod(c) {
 async function renderHistory(t) {
   const main = document.getElementById('main'), token = ++renderToken, c = client;
   const old = main.querySelector('#content');
-  const content = old && main.dataset.tab === t ? old : h('div', { id: 'content' });
+  const wait = c.portal ? h('div.card_empty', null, 'Daten werden geladen …') : null;
+  // Bisherige Diagramme bleiben beim Laden blass stehen, ein alter Hinweis dagegen nicht.
+  const content = old && main.dataset.tab === t && !old.querySelector(':scope > .empty') ? old : h('div', { id: 'content' }, wait);
   main.dataset.tab = t;
   content.classList.add('loading');
   main.replaceChildren(...periodBar(), content);
   let d = null, failed = false;
-  try { d = await loadPeriod(c); } catch { failed = true; }
+  try { d = await loadCurrent(c); } catch { failed = true; }
   if (token !== renderToken || c !== client || tab() !== t) return;
   content.classList.remove('loading');
   if (failed || !d.total) {
-    content.replaceChildren(h('div.card_empty', null, failed && status !== 'online' ? 'Daten erscheinen, sobald die Verbindung steht.' : 'Für diesen Zeitraum hat das FEMS keine Daten.'));
+    content.replaceChildren(h('div.card_empty', null, !failed ? 'Für diesen Zeitraum gibt es keine Daten.'
+      : status !== 'online' ? 'Daten erscheinen, sobald die Verbindung steht.' : `Das ${c.portal ? 'FENECON-Portal' : 'FEMS'} hat nicht geantwortet.`,
+    failed && status === 'online' ? h('button.btn_alt', { type: 'button', onclick: render }, 'Erneut versuchen') : null));
     return;
   }
   content.replaceChildren();
@@ -402,10 +532,16 @@ async function viewCompare(content) {
   const c = client, from = startOf(anchor, period), to = addDays(move(from, period, 1), -1);
   const slot = h('div', null, h('div.card_empty', null, 'Vorjahreswerte werden geladen …'));
   content.append(slot);
-  await collect();
+  let ok = true;
+  if (c.portal) {
+    try {
+      const d = await cached(c, `years ${isoDate(from)} ${isoDate(to)}`, 5 * 60000, () => loadYears(c, plantKey(), from, to));
+      if (c === client) days = { ...days, ...d };
+    } catch { ok = false; }
+  } else { await collect(); ok = syncing !== null; }
   if (c !== client || !slot.isConnected) return;
   const result = compareYears(days, from, to);
-  slot.replaceChildren(result || syncing ? compareCard(result) : h('div.card_empty', null, 'Die Vorjahreswerte lassen sich gerade nicht laden.'));
+  slot.replaceChildren(result || ok ? compareCard(result) : h('div.card_empty', null, 'Die Vorjahreswerte lassen sich gerade nicht laden.'));
 }
 
 // ---------- Update ----------
@@ -449,9 +585,5 @@ addEventListener('resize', () => {
   width = innerWidth;
   if (tab() !== 'live' && tab() !== 'forecast') render();
 });
-const cfg = store.get();
-if (cfg?.host) {
-  attach(new FemsClient(cfg), false);
-  start();
-  client.start().catch(() => {});
-} else setup();
+const accounts = loadAccounts();
+if (isReady(accounts, accounts.active)) open(accounts.active); else setup();
